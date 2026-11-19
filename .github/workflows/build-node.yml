@@ -163,11 +163,12 @@ jobs:
           docker build -t node-static-build-service .
           docker run --rm \
             -e NODE_VERSION \
+            -e WITH_NPM=1 \
             -e TZ=UTC \
             -v "${data}:/data" \
             node-static-build-service \
             check-and-build.sh
-          tar_path="${data}/output/node-${NODE_VERSION}-linux-x64.tar.xz"
+          tar_path="${data}/output/node-${NODE_VERSION}-linux-x64-full.tar.xz"
           sha_path="${tar_path}.sha256"
           asc_path="${tar_path}.asc"
           if [[ ! -s "$tar_path" || ! -s "$sha_path" ]]; then
@@ -186,7 +187,7 @@ jobs:
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: node-${{ matrix.version }}-linux-x64
+          name: node-${{ matrix.version }}-linux-x64-full
           path: ${{ steps.built.outputs.stage }}
           retention-days: 1
           if-no-files-found: error
@@ -222,7 +223,7 @@ jobs:
       - name: Download built packages
         uses: actions/download-artifact@v4
         with:
-          pattern: node-v*-linux-x64
+          pattern: node-v*-linux-x64-full
           path: dist
           merge-multiple: false
 
@@ -234,10 +235,10 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           found=0
-          for dir in dist/node-v*-linux-x64; do
+          for dir in dist/node-v*-linux-x64-full; do
             found=1
             base="$(basename "$dir")"
-            if [[ ! "$base" =~ ^node-(v(22|24|26)\.[0-9]+\.[0-9]+)-linux-x64$ ]]; then
+            if [[ ! "$base" =~ ^node-(v(22|24|26)\.[0-9]+\.[0-9]+)-linux-x64-full$ ]]; then
               echo "unexpected artifact directory: ${base}" >&2
               exit 1
             fi

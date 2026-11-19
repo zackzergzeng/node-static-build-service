@@ -36,7 +36,7 @@ Usage:
   node-release.sh plan --repo owner/name --majors 22,24,26 [--index FILE]
   node-release.sh publish --repo owner/name --version vX.Y.Z --assets-dir DIR
 
-plan prints full versions that still need node-<version>-linux-x64.tar.xz.
+plan prints full versions that still need node-<version>-linux-x64-full.tar.xz.
 publish uploads that archive, its .sha256, and an optional .asc.
 
 Environment:
@@ -171,6 +171,23 @@ load_release() {
   classify_status "$looked_up"
 }
 
+require_full_archive() {
+  local archive="$1" listing="" entry
+  listing="$(tar -tJf "${archive}")" || die "full archive is not a readable tar.xz: ${archive}"
+  for entry in \
+    bin/node \
+    bin/npm \
+    bin/npx \
+    lib/node_modules/npm/bin/npm-cli.js \
+    lib/node_modules/npm/LICENSE \
+    LICENSE \
+    LICENSE.npm \
+    NOTICE
+  do
+    grep -E -q "(^|/)${entry}$" <<< "${listing}" || die "full archive is missing ${entry}"
+  done
+}
+
 asset_present() {
   local name="$1"
   local result="" rc=0
@@ -201,8 +218,12 @@ This is an unofficial community build of Node.js ${version}, produced by
 It is **not affiliated with, endorsed by, or sponsored by** the OpenJS
 Foundation or the Node.js project.
 
-These binaries are fully statically linked (--enable-static --fully-static)
-and **cannot load native addons**.
+The node binary is fully statically linked (--enable-static --fully-static)
+and **cannot load native addons**. The -full archive also contains the npm
+and npx bundled with this Node.js release. Those are JavaScript scripts,
+not static executables. Put the archive's bin directory first on PATH so
+#!/usr/bin/env node runs this node. Corepack is not included. The TC39
+Temporal JavaScript API is not included.
 
 The tag node-${version} is a Node.js build. It is separate from
 node-static-build-service project tags such as 0.1.0, and this release is
@@ -213,10 +234,10 @@ Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${ve
 Verify a download with sha256sum -c on the .sha256 asset (macOS: shasum -a 256 -c).
 If a .asc asset is present, verify it with gpg --verify against the tar.xz.
 
-The archive includes the Node.js LICENSE and a NOTICE. OpenSSL is the copy
-bundled with this Node.js release. This workflow publishes the linux-x64
-asset. Existing assets are not overwritten. The source version was pinned
-from https://nodejs.org/dist/index.json.
+The archive includes the Node.js LICENSE, npm's LICENSE.npm, and a NOTICE.
+OpenSSL is the copy bundled with this Node.js release. This workflow
+publishes the linux-x64-full asset. Existing assets are not overwritten.
+The source version was pinned from https://nodejs.org/dist/index.json.
 NOTES
 }
 
@@ -345,7 +366,7 @@ cmd_plan() {
     [[ "$version" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] || die "index returned unexpected version '${version}' for major ${major}"
     [[ "$version" == "v${major}."* ]] || die "index returned ${version} for major ${major}"
 
-    asset="node-${version}-linux-x64.tar.xz"
+    asset="node-${version}-linux-x64-full.tar.xz"
     tag="node-${version}"
     load_release "$tag"
     case "$rel_status" in
@@ -405,7 +426,10 @@ cmd_publish() {
   [[ -d "$assets_dir" ]] || die "assets directory not found: ${assets_dir}"
 
   tag="node-${version}"
-  tar="${assets_dir}/node-${version}-linux-x64.tar.xz"
+  tar="${assets_dir}/node-${version}-linux-x64-full.tar.xz"
+  if [[ -s "${tar}" ]]; then
+    require_full_archive "${tar}"
+  fi
   sha="${tar}.sha256"
   asc="${tar}.asc"
   if [[ -s "$tar" && -s "$sha" ]]; then

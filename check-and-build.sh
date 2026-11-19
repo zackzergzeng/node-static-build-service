@@ -8,7 +8,7 @@
 # Steps for a build: GPG-verify SHASUMS256.txt, download and SHA256-check the
 # source, extract it fresh, optionally swap in OPENSSL_VERSION, configure,
 # make install into a staging directory, verify version and static linkage,
-# prune everything but bin/ (and lib/ with npm), add LICENSE and NOTICE,
+# prune everything but bin/ (and lib/ for the full npm layout), add LICENSE and NOTICE,
 # rename into place, pack, optionally sign and publish to a GitHub Release.
 #
 #   check-and-build.sh            check, and build when a release is missing
@@ -37,8 +37,10 @@ Environment:
                            Override those three directories individually.
   JOBS                     make -j value. Default: CPU count, capped at one
                            job per 2 GiB of memory.
-  WITH_NPM=1               Also install Node's bundled npm; lib/ is kept next
-                           to bin/ and the directory name gets -npm.
+  WITH_NPM=1               Default. Install Node's bundled npm and npx. The
+                           archive name ends in -full. Set to 0 for a node-only
+                           -minimal archive. npm and npx are JavaScript
+                           scripts, not static executables.
   OPENSSL_VERSION          Replace the bundled OpenSSL (downloaded and
                            SHA256-checked from the OpenSSL GitHub release).
                            Unset: keep the OpenSSL shipped with Node.js.
@@ -73,9 +75,11 @@ USAGE
 }
 
 CHECK_ONLY=0
+SELECT_CONFIGURE_ARGS=0
 case "${1:-}" in
   "") ;;
   --check) CHECK_ONLY=1 ;;
+  --select-configure-args) SELECT_CONFIGURE_ARGS=1 ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -89,7 +93,7 @@ DIST_URL="${NODE_DIST_URL:-https://nodejs.org/dist}"
 KEYRING_URL="${NODE_RELEASE_KEYRING_URL:-https://github.com/nodejs/release-keys/raw/HEAD/gpg/pubring.kbx}"
 NODE_MAJOR="${NODE_MAJOR:-24}"
 NODE_VERSION="${NODE_VERSION:-}"
-WITH_NPM="${WITH_NPM:-0}"
+WITH_NPM="${WITH_NPM:-1}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-}"
 SKIP_GPG_VERIFY="${SKIP_GPG_VERIFY:-0}"
 NODE_KEYRING="${NODE_KEYRING:-}"
@@ -105,6 +109,34 @@ ts() { date '+%Y-%m-%d %H:%M:%S %Z'; }
 log() { echo "$(ts) $*"; }
 die() { echo "$(ts) ERROR: $*" >&2; exit 1; }
 
+# Flags that do not depend on the install prefix. --prefix is added by the
+# caller. Corepack stays off: pass --without-corepack only when this Node
+# still has that option. Node 25+ has --with-corepack and defaults it off;
+# passing --with-corepack would install Corepack, so it is never selected.
+select_configure_args() {
+  local help
+  help="$(cat)"
+  [[ -n "${help}" ]] || die "configure --help produced no output"
+  printf '%s\n' --enable-static
+  printf '%s\n' --fully-static
+  if [[ "${help}" == *"--without-corepack"* ]]; then
+    printf '%s\n' --without-corepack
+  elif [[ "${help}" != *"--with-corepack"* ]]; then
+    die "configure --help has neither --without-corepack nor --with-corepack"
+  fi
+  if [[ "${WITH_NPM}" != "1" ]]; then
+    printf '%s\n' --without-npm
+  fi
+}
+
+artifact_variant() {
+  if [[ "${WITH_NPM}" == "1" ]]; then
+    printf '%s\n' full
+  else
+    printf '%s\n' minimal
+  fi
+}
+
 [[ "${NODE_MAJOR}" =~ ^[0-9]+$ ]] || die "NODE_MAJOR must be an integer"
 [[ -z "${NODE_VERSION}" || "${NODE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   die "NODE_VERSION must look like v24.22.3"
@@ -113,6 +145,11 @@ for flag in WITH_NPM SKIP_GPG_VERIFY KEEP_SOURCE; do
   case "${!flag}" in 0|1) ;; *) die "${flag} must be 0 or 1" ;; esac
 done
 case "${NOTIFY_FORMAT}" in plain|wecom|dingtalk|feishu) ;; *) die "NOTIFY_FORMAT must be plain, wecom, dingtalk or feishu" ;; esac
+
+if [[ "${SELECT_CONFIGURE_ARGS}" -eq 1 ]]; then
+  select_configure_args
+  exit 0
+fi
 
 mkdir -p "${OUTPUT_ROOT}" "${WORK_DIR}" "${LOG_DIR}"
 
@@ -293,20 +330,65 @@ replace_openssl() {
 }
 
 compile_node() {
-  local args=(--enable-static --fully-static --prefix="${staging}" --without-corepack)
+  local help="" arg
+  local -a args=(--prefix="${staging}")
+  cd "${source_dir}"
+  help="$(./configure --help 2>&1)" || die "could not read ./configure --help"
+  while IFS= read -r arg; do
+    [[ -n "${arg}" ]] && args+=("${arg}")
+  done < <(printf '%s\n' "${help}" | select_configure_args)
   if [[ "${WITH_NPM}" == "1" ]]; then
     log "[3/5] configuring (npm: installing the copy bundled with Node.js)"
   else
     log "[3/5] configuring (npm: skipped)"
-    args+=(--without-npm)
   fi
-  cd "${source_dir}"
+  log "configure arguments: ${args[*]}"
   ./configure "${args[@]}"
 
   log "[4/5] compiling with JOBS=${JOBS}; compiler output goes to ${build_log}"
   if ! make -j"${JOBS}" install >"${build_log}" 2>&1; then
     tail -n 200 "${build_log}" >&2
     die "Node.js build failed; full log: ${build_log}"
+  fi
+}
+
+# npm and npx are symlinks into the bundled npm tree. Their scripts use
+# #!/usr/bin/env node, so the packaged bin directory has to be first on PATH.
+require_npm_layout() {
+  local root="$1" launcher target shebang resolved
+  [[ -f "${root}/lib/node_modules/npm/bin/npm-cli.js" ]] ||
+    die "npm CLI not found: ${root}/lib/node_modules/npm/bin/npm-cli.js"
+  [[ -f "${root}/lib/node_modules/npm/bin/npx-cli.js" ]] ||
+    die "npx CLI not found: ${root}/lib/node_modules/npm/bin/npx-cli.js"
+  [[ -f "${root}/lib/node_modules/npm/package.json" ]] ||
+    die "npm package.json not found"
+  [[ -f "${root}/lib/node_modules/npm/LICENSE" ]] ||
+    die "npm LICENSE not found under lib/node_modules/npm"
+  for launcher in npm npx; do
+    [[ -L "${root}/bin/${launcher}" ]] || die "bin/${launcher} is not a symlink"
+    target="$(readlink "${root}/bin/${launcher}")"
+    [[ "${target}" == "../lib/node_modules/npm/bin/${launcher}-cli.js" ]] ||
+      die "bin/${launcher} points at ${target}"
+  done
+  for launcher in npm-cli.js npx-cli.js; do
+    shebang="$(head -n 1 "${root}/lib/node_modules/npm/bin/${launcher}")"
+    [[ "${shebang}" == "#!/usr/bin/env node" ]] ||
+      die "${launcher} shebang is '${shebang}', expected #!/usr/bin/env node"
+  done
+  resolved="$(PATH="${root}/bin:/usr/bin:/bin" command -v node)" ||
+    die "packaged node is not executable"
+  [[ "${resolved}" == "${root}/bin/node" ]] ||
+    die "PATH would run ${resolved} instead of ${root}/bin/node"
+}
+
+assert_package_complete() {
+  local root="$1"
+  [[ -x "${root}/bin/node" ]] || die "incomplete package: missing bin/node"
+  [[ -s "${root}/LICENSE" && -s "${root}/NOTICE" ]] ||
+    die "incomplete package: missing LICENSE or NOTICE"
+  if [[ "${WITH_NPM}" == "1" ]]; then
+    require_npm_layout "${root}"
+    [[ -s "${root}/LICENSE.npm" ]] || die "incomplete package: missing LICENSE.npm"
   fi
 }
 
@@ -322,14 +404,16 @@ verify_static() {
       die "unexpected runtime OpenSSL ${runtime_openssl}, expected ${OPENSSL_VERSION}"
   fi
   if [[ "${WITH_NPM}" == "1" ]]; then
-    [[ -f "${staging}/lib/node_modules/npm/bin/npm-cli.js" ]] ||
-      die "npm CLI not found: ${staging}/lib/node_modules/npm/bin/npm-cli.js"
-    [[ -e "${staging}/bin/npm" ]] || die "npm launcher not found: ${staging}/bin/npm"
+    require_npm_layout "${staging}"
     expected_npm="$("${node_bin}" -p "require('${source_dir}/deps/npm/package.json').version")"
-    npm_version="$(PATH="${staging}/bin:${PATH}" "${staging}/bin/npm" --version)" ||
+    # npm and npx start with #!/usr/bin/env node. This PATH puts the packaged
+    # node first, ahead of any node installed on the host.
+    npm_version="$(PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/npm" --version)" ||
       die "npm --version failed"
     [[ "${npm_version}" == "${expected_npm}" ]] ||
       die "unexpected npm version: ${npm_version}, expected ${expected_npm}"
+    PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/npx" --version >/dev/null ||
+      die "npx --version failed"
   fi
   if readelf -l "${node_bin}" | grep -q 'Requesting program interpreter'; then
     die "binary contains a dynamic program interpreter"
@@ -363,9 +447,8 @@ else
   log "latest Node.js v${NODE_MAJOR} release: ${version} (${ARCH})"
 fi
 
-suffix=""
-[[ "${WITH_NPM}" == "1" ]] && suffix="-npm"
-name="node-${version}-linux-${ARCH}${suffix}"
+variant="$(artifact_variant)"
+name="node-${version}-linux-${ARCH}-${variant}"
 final_dir="${OUTPUT_ROOT}/${name}"
 package="${OUTPUT_ROOT}/${name}.tar.xz"
 
@@ -419,8 +502,12 @@ This node binary is fully statically linked (--enable-static
 --fully-static). It cannot load native addons.
 
 License texts for Node.js and its bundled components are in the LICENSE
-file in this directory. If this archive was built with npm, npm's license
-is in LICENSE.npm (and at lib/node_modules/npm/LICENSE).
+file in this directory. A full archive also includes npm's license in
+LICENSE.npm (and at lib/node_modules/npm/LICENSE). npm and npx are
+JavaScript scripts run by bin/node through #!/usr/bin/env node; they are
+not static executables. Put this archive's bin directory first on PATH.
+Corepack, yarn, and pnpm are not included. This build does not include
+the TC39 Temporal JavaScript API.
 NOTICE
 }
 
@@ -483,21 +570,26 @@ This is an unofficial community build of Node.js ${version}, produced by
 It is **not affiliated with, endorsed by, or sponsored by** the OpenJS
 Foundation or the Node.js project.
 
-These binaries are fully statically linked (\`--enable-static --fully-static\`)
-and **cannot load native addons**.
+The \`node\` binary is fully statically linked (\`--enable-static --fully-static\`)
+and **cannot load native addons**. A \`-full\` archive also contains the
+npm and npx bundled with this Node.js release. Those are JavaScript
+scripts, not static executables. Put the archive's \`bin\` directory first
+on \`PATH\` so \`#!/usr/bin/env node\` runs this \`node\`. Corepack is not
+included. The TC39 Temporal JavaScript API is not included.
 
 Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${version}
 
 ## Verify a download
 
 \`\`\`sh
-sha256sum -c node-${version}-linux-x64.tar.xz.sha256   # macOS: shasum -a 256 -c
+sha256sum -c node-${version}-linux-x64-full.tar.xz.sha256   # macOS: shasum -a 256 -c
 # If a .asc asset is present, import the project's public key, then:
-gpg --verify node-${version}-linux-x64.tar.xz.asc node-${version}-linux-x64.tar.xz
+gpg --verify node-${version}-linux-x64-full.tar.xz.asc node-${version}-linux-x64-full.tar.xz
 \`\`\`
 
-Replace \`x64\` with \`arm64\` as needed. Packages built with npm have a
-\`-npm\` suffix in the filename.
+Replace \`x64\` with \`arm64\` as needed. \`WITH_NPM=0\` archives use
+\`-minimal\` instead of \`-full\`. Older unsuffixed \`linux-x64.tar.xz\`
+assets are node-only builds and are not reused.
 
 ## Build
 
@@ -658,8 +750,9 @@ fi
 
 if [[ -x "${final_dir}/bin/node" ]]; then
   log "already built: ${final_dir}/bin/node"
+  add_distribution_files "${final_dir}" 1
+  assert_package_complete "${final_dir}"
   if [[ ! -s "${package}" || ! -s "${package}.sha256" ]]; then
-    add_distribution_files "${final_dir}" 0
     pack_output
   fi
   maybe_sign_and_publish
@@ -751,6 +844,7 @@ mv "${staging}" "${final_dir}"
 log "built: ${final_dir}/bin/node (${version}, OpenSSL ${runtime_openssl}${npm_version:+, npm ${npm_version}}, ${ARCH})"
 
 add_distribution_files "${final_dir}" 1
+assert_package_complete "${final_dir}"
 pack_output
 maybe_sign_and_publish
 

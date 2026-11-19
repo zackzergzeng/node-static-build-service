@@ -44,6 +44,7 @@ RUN sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
 ENV TZ=UTC \
     DATA_DIR=/data \
     NODE_MAJOR=24 \
+    WITH_NPM=1 \
     CRON_SCHEDULE="15 4 * * *" \
     RUN_ON_START=0
 

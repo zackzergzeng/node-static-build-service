@@ -10,14 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Initial public draft: a self-contained Alpine service that checks for new
 Node.js releases and compiles a fully static `node` on a schedule.
 
+### Changed
+
+- The default archive is a **full** static Node.js distribution: `bin/node`
+  plus the npm and npx bundled with that release. Filenames end in `-full`.
+  `WITH_NPM=0` builds a `-minimal` node-only archive. Those names do not
+  match older unsuffixed `linux-x64` assets, so a new build is not skipped
+  because a node-only package was already published.
+- `./configure` passes `--without-corepack` only when that flag is still in
+  `./configure --help`. Node.js 26 omits it and does not enable Corepack.
+  Yarn and pnpm are not downloaded. The image does not install Rust, so the
+  TC39 Temporal JavaScript API stays disabled.
+
 ### Added
 
 - Long-running `alpine:3.22` image with tini and busybox crond
 - GPG verification of `SHASUMS256.txt.asc` via [nodejs/release-keys](https://github.com/nodejs/release-keys)
-- Optional OpenSSL replacement, optional bundled npm, webhook notifications
+- Optional OpenSSL replacement, bundled npm (default), webhook notifications
 - Each `.tar.xz` includes the Node.js `LICENSE` and a `NOTICE` stating that
   the build is unofficial and that a fully static `node` cannot load native
-  addons. `WITH_NPM=1` also includes `LICENSE.npm`
+  addons. A `-full` archive also includes `LICENSE.npm`
 - Optional publish to GitHub Releases (`PUBLISH_GITHUB_REPO`, `GH_TOKEN`)
   under artifact tags like `node-v24.22.3` (created with `--latest=false` so
   they do not replace the project's own "Latest" release), plus optional GPG

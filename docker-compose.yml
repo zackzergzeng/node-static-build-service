@@ -18,6 +18,7 @@ services:
     #   - seccomp=unconfined
     environment:
       NODE_MAJOR: "24"
+      WITH_NPM: "1"
       TZ: UTC
       # TZ: Asia/Shanghai
       CRON_SCHEDULE: "15 4 * * *"
