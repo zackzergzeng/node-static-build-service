@@ -641,7 +641,7 @@ if "docker" in release_run:
     raise SystemExit("release job starts docker")
 if "fromJson(needs.plan.outputs.versions)" not in text:
     raise SystemExit("compile does not pin the planned versions")
-if "WITH_NPM=1" not in docker_block or "WITHOUT_COREPACK=0" not in docker_block:
+if "WITHOUT_NPM=0" not in docker_block or "WITHOUT_COREPACK=0" not in docker_block:
     raise SystemExit("workflow does not pin the canonical full build")
 if "node-${NODE_VERSION}-linux-x64.tar.xz" not in compile_run:
     raise SystemExit("compile does not use the canonical archive name")
@@ -691,7 +691,12 @@ test_configure_args_follow_upstream_help() {
   grep -qF "WITHOUT_COREPACK=1 is not supported" "$err"
   [[ "$(WITH_NPM=1 WITHOUT_COREPACK=0 bash "$build" --print-distribution)" == "canonical" ]]
   [[ "$(WITH_NPM=0 bash "$build" --print-distribution)" == "local" ]]
+  [[ "$(WITHOUT_NPM=1 bash "$build" --print-distribution)" == "local" ]]
+  [[ "$(WITHOUT_NPM=0 bash "$build" --print-distribution)" == "canonical" ]]
   [[ "$(WITHOUT_COREPACK=1 bash "$build" --print-distribution)" == "local" ]]
+  WITHOUT_NPM=1 WITH_NPM=1 bash "$build" --print-distribution >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "conflicts with WITH_NPM" "$err"
   finish_case
 }
 

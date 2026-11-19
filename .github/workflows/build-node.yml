@@ -163,7 +163,7 @@ jobs:
           docker build -t node-static-build-service .
           docker run --rm \
             -e NODE_VERSION \
-            -e WITH_NPM=1 \
+            -e WITHOUT_NPM=0 \
             -e WITHOUT_COREPACK=0 \
             -e TZ=UTC \
             -v "${data}:/data" \

@@ -106,8 +106,8 @@ work/
 ```
 
 默认包名就是 `node-vX.Y.Z-linux-x64.tar.xz`（arm 为 `linux-arm64`），内容是
-静态 `node` 加上这份 Node 自带的 npm 和 npx。`WITH_NPM=0` 或
-`WITHOUT_COREPACK=1` 会写成同名的 `-local` 目录，只留在本机，不会当作
+静态 `node` 加上这份 Node 自带的 npm 和 npx。`WITHOUT_NPM=1`（或原来的
+`WITH_NPM=0`）或 `WITHOUT_COREPACK=1` 会写成同名的 `-local` 目录，只留在本机，不会当作
 规范 Release 资产上传。旧的本地目录如果叫这个规范名、但里面没有 npm、npx
 和许可证文件，会被拒绝。删掉那个目录再编。不会拿它冒充完整包。
 

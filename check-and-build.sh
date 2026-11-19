@@ -37,11 +37,12 @@ Environment:
                            Override those three directories individually.
   JOBS                     make -j value. Default: CPU count, capped at one
                            job per 2 GiB of memory.
-  WITH_NPM=1               Default. Install Node's bundled npm and npx.
-                           Set to 0 for a local node-only tree. That tree is
-                           named with a -local suffix and is not published as
-                           the canonical release asset. npm and npx are
-                           JavaScript scripts, not static executables.
+  WITHOUT_NPM=0            Default installs Node's bundled npm and npx.
+                           Set to 1 to pass --without-npm. That tree is named
+                           with a -local suffix and is not published as the
+                           canonical release asset. WITH_NPM=0 is the same
+                           exclusion. npm and npx are JavaScript scripts, not
+                           static executables.
   WITHOUT_COREPACK=0       Default keeps Node's own Corepack default. Set to
                            1 to pass --without-corepack when this Node version
                            still has that option (22 and 24). Node 26 has no
@@ -107,7 +108,6 @@ DIST_URL="${NODE_DIST_URL:-https://nodejs.org/dist}"
 KEYRING_URL="${NODE_RELEASE_KEYRING_URL:-https://github.com/nodejs/release-keys/raw/HEAD/gpg/pubring.kbx}"
 NODE_MAJOR="${NODE_MAJOR:-24}"
 NODE_VERSION="${NODE_VERSION:-}"
-WITH_NPM="${WITH_NPM:-1}"
 WITHOUT_COREPACK="${WITHOUT_COREPACK:-0}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-}"
 SKIP_GPG_VERIFY="${SKIP_GPG_VERIFY:-0}"
@@ -149,6 +149,25 @@ select_configure_args() {
   fi
 }
 
+# WITHOUT_NPM is the exclusion. WITH_NPM=0 remains the same switch.
+resolve_npm_exclusion() {
+  local without="${WITHOUT_NPM:-}" with="${WITH_NPM:-}"
+  if [[ -n "${without}" && "${without}" != "0" && "${without}" != "1" ]]; then
+    die "WITHOUT_NPM must be 0 or 1"
+  fi
+  if [[ -n "${with}" && "${with}" != "0" && "${with}" != "1" ]]; then
+    die "WITH_NPM must be 0 or 1"
+  fi
+  if [[ "${without}" == "1" && "${with}" == "1" ]] || [[ "${without}" == "0" && "${with}" == "0" ]]; then
+    die "WITHOUT_NPM=${without} conflicts with WITH_NPM=${with}"
+  fi
+  if [[ "${without}" == "1" || "${with}" == "0" ]]; then
+    WITH_NPM=0
+  else
+    WITH_NPM=1
+  fi
+}
+
 # canonical: default full distribution, archive node-<version>-linux-<arch>.
 # local: an explicit exclusion. That tree must not use the canonical name.
 distribution_scope() {
@@ -163,6 +182,7 @@ distribution_scope() {
 [[ -z "${NODE_VERSION}" || "${NODE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   die "NODE_VERSION must look like v24.22.3"
 [[ "${KEYRING_MAX_AGE_DAYS}" =~ ^[0-9]+$ ]] || die "KEYRING_MAX_AGE_DAYS must be an integer"
+resolve_npm_exclusion
 for flag in WITH_NPM WITHOUT_COREPACK SKIP_GPG_VERIFY KEEP_SOURCE; do
   case "${!flag}" in 0|1) ;; *) die "${flag} must be 0 or 1" ;; esac
 done

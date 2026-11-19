@@ -70,7 +70,7 @@ default `UTC`). Common environment variables:
 | `RUN_ON_START` | `0` | Set to `1` to run one job as soon as the container starts |
 | `TZ` | `UTC` | Time zone for the schedule and log timestamps |
 | `JOBS` | CPU count, capped at one job per 2 GiB of RAM | `make -j` parallelism |
-| `WITH_NPM` | `1` | Install the npm bundled with that Node.js release. `0` builds a local node-only tree named `...-local`, which is not published as the canonical asset. npm and npx are JavaScript scripts, not static executables |
+| `WITHOUT_NPM` | `0` | `1` passes `--without-npm` and writes a local `...-local` tree, which is not published. `WITH_NPM=0` is the same exclusion. npm and npx are JavaScript scripts, not static executables |
 | `WITHOUT_COREPACK` | `0` | `1` passes `--without-corepack` only when this Node version still has that option. The result is also a `-local` archive and is not published. Node.js 26 rejects this setting |
 | `OPENSSL_VERSION` | empty | Replace the OpenSSL bundled with Node.js |
 | `SKIP_GPG_VERIFY` | `0` | Set to `1` to skip signature checks (prints a warning; not recommended) |
@@ -132,7 +132,7 @@ work/                                 # keyring cache and in-flight downloads
 ```
 
 The canonical name is `node-vX.Y.Z-linux-x64.tar.xz` (or `linux-arm64`).
-`WITH_NPM=0` or `WITHOUT_COREPACK=1` writes `node-vX.Y.Z-linux-x64-local`
+`WITHOUT_NPM=1` (or `WITH_NPM=0`) or `WITHOUT_COREPACK=1` writes `node-vX.Y.Z-linux-x64-local`
 instead, and that file is not uploaded as the canonical release asset.
 An old local directory with the canonical name but without npm, npx, and
 the license files is rejected. Remove it and rebuild. It is not reused.
