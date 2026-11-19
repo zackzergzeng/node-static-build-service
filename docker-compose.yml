@@ -1,0 +1,42 @@
+# From this directory:
+#   docker compose up -d --build
+#   # Compose 1.x: docker-compose up -d --build
+version: "2.4"
+services:
+  node-static-build:
+    build:
+      context: .
+      args:
+        # Official Alpine CDN. Used only while building the image.
+        # In mainland China you may set APK_MIRROR: mirrors.tuna.tsinghua.edu.cn
+        APK_MIRROR: dl-cdn.alpinelinux.org
+    image: node-static-build-service
+    container_name: node-static-build
+    restart: always
+    # Docker < 20.10 running Alpine 3.14+ may need this; see the README.
+    # security_opt:
+    #   - seccomp=unconfined
+    environment:
+      NODE_MAJOR: "24"
+      TZ: UTC
+      # TZ: Asia/Shanghai
+      CRON_SCHEDULE: "15 4 * * *"
+      RUN_ON_START: "0"
+      # JOBS: "4"
+      # NOTIFY_WEBHOOK: https://example.invalid/webhook
+      # NOTIFY_FORMAT: plain   # plain | wecom | dingtalk | feishu
+      # NOTIFY_HOST: build-01
+      # Optional: upload finished packages to a GitHub Release.
+      # Fine-grained PAT needs Contents: Read and write on the repo.
+      # Pass GH_TOKEN from the host environment or a gitignored .env;
+      # never commit the token. Artifact tags look like node-v24.22.3
+      # and are created with --latest=false so they do not become "Latest".
+      # PUBLISH_GITHUB_REPO: zackzergzeng/node-static-build-service
+      # GH_TOKEN: ${GH_TOKEN}
+      # SIGN_KEY_ID: ABCDEF1234567890
+      # GNUPGHOME: /gnupg
+    volumes:
+      # For a fixed host path, use /opt/node-static-build:/data
+      # If the host is SELinux Enforcing, append :Z
+      - ./data:/data
+      # - ./gnupg:/gnupg:ro
