@@ -156,6 +156,44 @@ gpg --verify node-v24.22.3-linux-x64.tar.xz.asc node-v24.22.3-linux-x64.tar.xz
 
 请把公钥放在同一个仓库（例如 README 或 Release 说明）里，方便使用者验签。
 
+## GitHub 托管构建（手动，休眠）
+
+`.github/workflows/build-node.yml` 是给将来**公开**仓库准备的手动工作流。
+它还没有被执行过，没有可以引用的编译或发布时间。
+
+唯一的触发方式是 `workflow_dispatch`。push、pull request 和定时任务都不会
+启动它。把仓库改成公开也不会启动它。仓库公开之后，需要手动运行：
+**Actions → Build static Node.js → Run workflow**。
+
+仓库仍是私有（`repository.private` 为 true）时，手动运行会跳过版本解析、
+编译和发布。plan 作业仍会启动，只为了在日志里写明跳过原因；编译和发布作业
+不会启动。按 GitHub 文档，公开仓库使用标准托管 runner 不收费，私有仓库会计入
+账户的 Actions 分钟数。跳过编译和发布的是这个私有仓库守卫，不是另一套计费开关。
+
+输入 `major` 默认是 `all`。运行时读取
+<https://nodejs.org/dist/index.json>，按与 `check-and-build.sh` 相同的规则
+（`v主版本.次版本.修订号`，且文件列表包含 `src`）为 22、24、26 各选最新稳定
+源码版本。选中的完整版本号会通过已有的 `NODE_VERSION` 固定在这一次运行里。
+想先试一条线，把 `major` 选成 `22`、`24` 或 `26`。某个主版本还没有稳定源码时，
+这一条会被跳过。`node-vX.Y.Z` 这个 Release 上如果已经有
+`node-vX.Y.Z-linux-x64.tar.xz`，就不会重编。旁边缺少 `.sha256` 不会单独触发重编。
+
+构建使用 `ubuntu-latest`（Linux x64）和本仓库的 Alpine 镜像。编译作业只有
+仓库读权限，容器里没有 `GH_TOKEN` 或 `GITHUB_TOKEN`。上游签名和 SHA-256
+校验、静态链接检查、`LICENSE` / `NOTICE` 打包仍由 `check-and-build.sh` 完成。
+发布作业的权限是 `contents: write`，使用本次运行自带的 `GITHUB_TOKEN`。
+不需要个人访问令牌，也不新增签名密钥。只有构建已经产出 `.tar.xz.asc` 时才会一并上传。
+
+Release 标签形如 `node-v24.11.1`，与项目自身的 `0.1.0` 这类标签分开，创建时带
+`--latest=false`。调用 `gh release upload` 时不加 `--clobber`，已有同名资产
+（包括此前只上传了一部分的情况）不会被覆盖。每个编译作业的超时是 300 分钟，
+低于托管 runner 的 6 小时上限。三个主版本是独立作业，不共用这一次超时。
+`.tar.xz` 和 `.sha256` 以保留 1 天的 Actions artifact 交给发布作业。对外下载
+以 GitHub Release 为准。
+
+`tests/offline-build-workflow.sh` 用本地夹具检查这些判断。它不编译 Node.js，
+不访问 GitHub，也不创建 Release。
+
 ### 如何获取构建
 
 **不要**用仓库的 "Latest" Release 或
@@ -205,7 +243,11 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 **已覆盖**（在 bubblewrap 拉起的 Alpine rootfs 里，不是真实 Docker 守护进程）：
 `--check`、GPG 验签、`configure` 及开始编译、失败清理、拒绝动态链接的二进制。
 
-**尚未测试：** 真实的 `docker build` / `docker run`、完整编译、arm64、
+**离线已覆盖**（不编译 Node.js）：`tests/offline-build-workflow.sh` 检查版本固定、
+私有仓库守卫、缺失 Release 的判断，以及 `build-node.yml` 的结构。
+
+**尚未测试：** `.github/workflows/build-node.yml` 的真实运行（没有测量过编译或发布）、
+真实的 `docker build` / `docker run`、完整编译、arm64、
 `OPENSSL_VERSION`、`WITH_NPM=1`、真实 webhook、GitHub Release 发布、
 `SIGN_KEY_ID` 签名，以及在完整编译产物中打包 `LICENSE` / `NOTICE`。
 

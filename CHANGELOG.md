@@ -23,6 +23,9 @@ Node.js releases and compiles a fully static `node` on a schedule.
   they do not replace the project's own "Latest" release), plus optional GPG
   detached signatures (`SIGN_KEY_ID`)
 - CI: ShellCheck, Hadolint, and a `docker build` smoke test (no full Node compile)
+- Dormant manual workflow `.github/workflows/build-node.yml`
+  (`workflow_dispatch` only) for public linux-x64 builds of Node.js 22, 24,
+  and 26. Private runs skip. It has not been executed.
 
 ### Notes
 

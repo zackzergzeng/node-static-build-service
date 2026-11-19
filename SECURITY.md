@@ -34,3 +34,7 @@ Node.js binaries, OpenSSL sources, or webhook endpoints.
 - If you distribute the static `node` binary this tool produces, you must
   comply with the Node.js license and the licenses of its bundled
   dependencies. See the License section in the README.
+- `.github/workflows/build-node.yml` publishes with the per-run
+  `GITHUB_TOKEN` from the release job only (`contents: write`). The compile
+  container is not given that token. Do not add a personal access token or a
+  signing secret to make the workflow run.

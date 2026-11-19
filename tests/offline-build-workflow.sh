@@ -1,0 +1,628 @@
+#!/usr/bin/env bash
+# Offline checks for the dormant public Node build workflow.
+# Does not compile Node.js, start GitHub Actions, or publish a release.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+script="${root}/.github/scripts/node-release.sh"
+workflow="${root}/.github/workflows/build-node.yml"
+index="${root}/tests/fixtures/node-workflow/index.json"
+fail=0
+stub=""
+orig_path="$PATH"
+
+cleanup() {
+  [[ -n "$stub" ]] && rm -rf "$stub"
+}
+trap cleanup EXIT
+
+say() { printf '%s\n' "$*"; }
+
+ok() {
+  local name="$1"
+  local status=0
+  shift
+  # The subshell enables errexit itself. A failed assertion stops that check.
+  set +e
+  (set -euo pipefail; "$@")
+  status=$?
+  set -e
+  if [[ "$status" -eq 0 ]]; then
+    say "ok  ${name}"
+  else
+    say "FAIL ${name}" >&2
+    fail=$((fail + 1))
+  fi
+}
+
+stub="$(mktemp -d)"
+cat > "${stub}/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${CURL_LOG:?}"
+exit 28
+EOF
+cat > "${stub}/gh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${GH_LOG:?}"
+prev=""
+for arg in "$@"; do
+  if [ "$arg" = "--clobber" ]; then
+    echo "refusing --clobber" >&2
+    exit 97
+  fi
+  if [ "$prev" = "--notes-file" ]; then
+    cp "$arg" "${GH_LOG}.notes"
+  fi
+  prev=$arg
+done
+exit 0
+EOF
+chmod 755 "${stub}/curl" "${stub}/gh"
+
+begin_case() {
+  case_dir="$(mktemp -d)"
+  export CURL_LOG="${case_dir}/curl.log"
+  export GH_LOG="${case_dir}/gh.log"
+  : > "$CURL_LOG"
+  : > "$GH_LOG"
+  export PATH="${stub}:${orig_path}"
+  export GH_BIN="${stub}/gh"
+  export REPO_PRIVATE=false
+  unset GITHUB_TOKEN GH_TOKEN RELEASE_FIXTURE_DIR
+}
+
+finish_case() {
+  rm -rf "$case_dir"
+}
+
+no_network() {
+  [[ ! -s "$CURL_LOG" ]]
+}
+
+write_release() {
+  local dir="$1" version="$2" code="$3" body="$4"
+  printf '%s\n' "$code" > "${dir}/node-${version}.http"
+  printf '%s\n' "$body" > "${dir}/node-${version}.json"
+}
+
+pack_asset() {
+  local dir="$1" version="$2" payload="$3"
+  local name="node-${version}-linux-x64.tar.xz"
+  printf '%s' "$payload" > "${dir}/${name}"
+  (
+    cd "$dir"
+    sha256sum "$name" > "${name}.sha256"
+  )
+}
+
+run_plan() {
+  bash "$script" plan --repo example/node-static-build-service "$@"
+}
+
+# --- plan -----------------------------------------------------------------
+
+test_pins_stable_versions() {
+  begin_case
+  local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err"
+  mkdir -p "$rel"
+  write_release "$rel" v22.21.1 404 '{"message":"Not Found"}'
+  write_release "$rel" v24.11.1 200 '{"assets":[{"name":"node-v24.11.1-linux-arm64.tar.xz"}]}'
+  write_release "$rel" v26.0.0 200 '{"assets":[{"name":"node-v26.0.0-linux-x64.tar.xz.sha256"}]}'
+  export RELEASE_FIXTURE_DIR="$rel"
+  run_plan --majors 22,24,26 --index "$index" >"$out" 2>"$err"
+  [[ "$(cat "$out")" == $'v22.21.1\nv24.11.1\nv26.0.0' ]]
+  grep -qF "skip: major" "$err" && return 1
+  grep -qF "build: v22.21.1 missing node-v22.21.1-linux-x64.tar.xz (release not found)" "$err"
+  grep -qF "build: v24.11.1 missing node-v24.11.1-linux-x64.tar.xz" "$err"
+  grep -qF "build: v26.0.0 missing node-v26.0.0-linux-x64.tar.xz" "$err"
+  no_network
+  finish_case
+}
+
+test_present_tar_skips_even_without_sha() {
+  begin_case
+  local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err"
+  mkdir -p "$rel"
+  write_release "$rel" v24.11.1 200 '{"assets":[{"name":"node-v24.11.1-linux-x64.tar.xz"}]}'
+  export RELEASE_FIXTURE_DIR="$rel"
+  run_plan --majors 24 --index "$index" >"$out" 2>"$err"
+  [[ ! -s "$out" ]]
+  grep -qF "present: v24.11.1 already has node-v24.11.1-linux-x64.tar.xz" "$err"
+  no_network
+  finish_case
+}
+
+test_missing_major_skips() {
+  begin_case
+  local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err"
+  local only24="${case_dir}/only24.json"
+  mkdir -p "$rel"
+  jq '[.[] | select(.version | startswith("v26") | not)]' "$index" > "$only24"
+  write_release "$rel" v22.21.1 404 '{}'
+  write_release "$rel" v24.11.1 404 '{}'
+  export RELEASE_FIXTURE_DIR="$rel"
+  run_plan --majors 22,24,26 --index "$only24" >"$out" 2>"$err"
+  [[ "$(cat "$out")" == $'v22.21.1\nv24.11.1' ]]
+  grep -qF "skip: major 26 has no stable source release" "$err"
+  no_network
+  finish_case
+}
+
+test_rc_only_major_skips() {
+  begin_case
+  local out="${case_dir}/out" err="${case_dir}/err" idx="${case_dir}/rc.json"
+  printf '%s\n' '[{"version":"v26.0.0-rc.1","files":["src"]}]' > "$idx"
+  run_plan --majors 26 --index "$idx" >"$out" 2>"$err"
+  [[ ! -s "$out" ]]
+  grep -qF "skip: major 26 has no stable source release" "$err"
+  no_network
+  finish_case
+}
+
+test_private_skips_without_network() {
+  begin_case
+  local out="${case_dir}/out" err="${case_dir}/err"
+  export REPO_PRIVATE=true
+  run_plan --majors 22,24,26 >"$out" 2>"$err"
+  [[ ! -s "$out" ]]
+  grep -qF "repository.private is true" "$err"
+  no_network
+  finish_case
+}
+
+test_private_unset_refuses() {
+  begin_case
+  local out="${case_dir}/out" err="${case_dir}/err" status=0
+  unset REPO_PRIVATE
+  run_plan --majors 24 --index "$index" >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "REPO_PRIVATE must be false" "$err"
+  no_network
+  finish_case
+}
+
+test_unsupported_major() {
+  begin_case
+  local out="${case_dir}/out" err="${case_dir}/err" status=0
+  run_plan --majors 25 --index "$index" >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "unsupported major: 25" "$err"
+  no_network
+  finish_case
+}
+
+test_bad_index_is_not_a_skip() {
+  begin_case
+  local out="${case_dir}/out" err="${case_dir}/err" status=0 idx="${case_dir}/bad.json"
+  printf '%s\n' '{' > "$idx"
+  run_plan --majors 24 --index "$idx" >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "ERROR:" "$err"
+  if grep -qF "skip: major" "$err"; then
+    finish_case
+    return 1
+  fi
+  no_network
+  finish_case
+}
+
+test_auth_failure_is_not_missing() {
+  begin_case
+  local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err" status=0
+  mkdir -p "$rel"
+  write_release "$rel" v24.11.1 401 '{"message":"Bad credentials"}'
+  export RELEASE_FIXTURE_DIR="$rel"
+  run_plan --majors 24 --index "$index" >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  [[ ! -s "$out" ]]
+  grep -qF "authentication or permission failure, not a missing release" "$err"
+  no_network
+  finish_case
+}
+
+test_server_error_is_not_missing() {
+  begin_case
+  local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err" status=0
+  mkdir -p "$rel"
+  write_release "$rel" v24.11.1 500 '{"message":"boom"}'
+  export RELEASE_FIXTURE_DIR="$rel"
+  run_plan --majors 24 --index "$index" >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "API failure, not a missing release" "$err"
+  no_network
+  finish_case
+}
+
+test_network_status_is_not_missing() {
+  begin_case
+  local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err" status=0
+  mkdir -p "$rel"
+  write_release "$rel" v24.11.1 000 ''
+  export RELEASE_FIXTURE_DIR="$rel"
+  run_plan --majors 24 --index "$index" >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "failed (network), not a missing release" "$err"
+  no_network
+  finish_case
+}
+
+test_index_download_failure_is_not_a_skip() {
+  begin_case
+  local out="${case_dir}/out" err="${case_dir}/err" status=0
+  export GITHUB_TOKEN=token-should-not-leak
+  run_plan --majors 22,24,26 >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "https://nodejs.org/dist/index.json" "$err"
+  grep -qF "not treating that as no stable release" "$err"
+  grep -qF "https://nodejs.org/dist/index.json" "$CURL_LOG"
+  if grep -qF "token-should-not-leak" "$err" "$CURL_LOG"; then
+    finish_case
+    return 1
+  fi
+  finish_case
+}
+
+test_missing_fixture_is_not_a_404() {
+  begin_case
+  local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err" status=0
+  mkdir -p "$rel"
+  export RELEASE_FIXTURE_DIR="$rel"
+  run_plan --majors 24 --index "$index" >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "does not guess a missing release" "$err"
+  no_network
+  finish_case
+}
+
+# --- publish --------------------------------------------------------------
+
+test_publish_creates_without_overwrite_flag() {
+  begin_case
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
+  mkdir -p "$rel" "$assets"
+  write_release "$rel" v24.11.1 404 '{"message":"Not Found"}'
+  pack_asset "$assets" v24.11.1 "static-node"
+  export RELEASE_FIXTURE_DIR="$rel"
+  export GITHUB_TOKEN=token-should-not-leak
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err"
+  grep -qF -- "--latest=false" "$GH_LOG"
+  grep -qF "release create node-v24.11.1" "$GH_LOG"
+  grep -qF "release upload node-v24.11.1" "$GH_LOG"
+  grep -qF "node-v24.11.1-linux-x64.tar.xz" "$GH_LOG"
+  grep -qF "node-v24.11.1-linux-x64.tar.xz.sha256" "$GH_LOG"
+  if grep -qF -- "--clobber" "$GH_LOG"; then
+    finish_case
+    return 1
+  fi
+  grep -qF "not affiliated" "${GH_LOG}.notes"
+  grep -qF "cannot load native addons" "${GH_LOG}.notes"
+  grep -qF "https://github.com/nodejs/node/releases/tag/v24.11.1" "${GH_LOG}.notes"
+  if grep -qF "token-should-not-leak" "$GH_LOG" "$err" "${GH_LOG}.notes"; then
+    finish_case
+    return 1
+  fi
+  no_network
+  finish_case
+}
+
+test_publish_skips_existing_assets() {
+  begin_case
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
+  mkdir -p "$rel" "$assets"
+  write_release "$rel" v24.11.1 200 '{"assets":[
+    {"name":"node-v24.11.1-linux-x64.tar.xz"},
+    {"name":"node-v24.11.1-linux-x64.tar.xz.sha256"}
+  ]}'
+  pack_asset "$assets" v24.11.1 "static-node"
+  export RELEASE_FIXTURE_DIR="$rel"
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err"
+  [[ ! -s "$GH_LOG" ]]
+  grep -qF "not overwriting" "$err"
+  no_network
+  finish_case
+}
+
+test_publish_partial_upload_and_missing_sha() {
+  begin_case
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
+  mkdir -p "$rel" "$assets"
+  write_release "$rel" v22.21.1 200 '{"assets":[{"name":"node-v22.21.1-linux-x64.tar.xz"}]}'
+  printf '%s' "static-node" > "${assets}/node-v22.21.1-linux-x64.tar.xz"
+  export RELEASE_FIXTURE_DIR="$rel"
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v22.21.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err"
+  [[ ! -s "$GH_LOG" ]]
+  grep -qF "not overwriting" "$err"
+  grep -qF "WARNING: sha256 sidecar missing" "$err"
+  no_network
+  finish_case
+}
+
+test_publish_uploads_only_missing_sha() {
+  begin_case
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
+  mkdir -p "$rel" "$assets"
+  write_release "$rel" v22.21.1 200 '{"assets":[{"name":"node-v22.21.1-linux-x64.tar.xz"}]}'
+  pack_asset "$assets" v22.21.1 "static-node"
+  export RELEASE_FIXTURE_DIR="$rel"
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v22.21.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err"
+  grep -qF "release upload node-v22.21.1" "$GH_LOG"
+  grep -qF "node-v22.21.1-linux-x64.tar.xz.sha256" "$GH_LOG"
+  if grep -qE 'tar\.xz($| )' "$GH_LOG"; then
+    finish_case
+    return 1
+  fi
+  no_network
+  finish_case
+}
+
+test_publish_includes_existing_signature() {
+  begin_case
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
+  mkdir -p "$rel" "$assets"
+  write_release "$rel" v24.11.1 404 '{}'
+  pack_asset "$assets" v24.11.1 "static-node"
+  printf '%s\n' "signature" > "${assets}/node-v24.11.1-linux-x64.tar.xz.asc"
+  export RELEASE_FIXTURE_DIR="$rel"
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err"
+  grep -qF "node-v24.11.1-linux-x64.tar.xz.asc" "$GH_LOG"
+  no_network
+  finish_case
+}
+
+test_publish_checksum_mismatch_before_github() {
+  begin_case
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err" status=0
+  mkdir -p "$rel" "$assets"
+  write_release "$rel" v24.11.1 404 '{}'
+  pack_asset "$assets" v24.11.1 "static-node"
+  printf '%s\n' "0000000000000000000000000000000000000000000000000000000000000000  node-v24.11.1-linux-x64.tar.xz" \
+    > "${assets}/node-v24.11.1-linux-x64.tar.xz.sha256"
+  export RELEASE_FIXTURE_DIR="$rel"
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "checksum mismatch" "$err"
+  [[ ! -s "$GH_LOG" ]]
+  no_network
+  finish_case
+}
+
+test_publish_missing_tarball_does_not_create() {
+  begin_case
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err" status=0
+  mkdir -p "$rel" "$assets"
+  write_release "$rel" v24.11.1 404 '{}'
+  export RELEASE_FIXTURE_DIR="$rel"
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "local tarball missing" "$err"
+  grep -qF "release was not created" "$err"
+  [[ ! -s "$GH_LOG" ]]
+  no_network
+  finish_case
+}
+
+test_publish_private_refuses() {
+  begin_case
+  local assets="${case_dir}/assets" err="${case_dir}/err" status=0
+  mkdir -p "$assets"
+  pack_asset "$assets" v24.11.1 "static-node"
+  export REPO_PRIVATE=true
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "refusing to publish: repository.private is true" "$err"
+  [[ ! -s "$GH_LOG" ]]
+  no_network
+  finish_case
+}
+
+test_publish_live_without_token_does_not_call_github() {
+  begin_case
+  local assets="${case_dir}/assets" err="${case_dir}/err" status=0
+  mkdir -p "$assets"
+  pack_asset "$assets" v24.11.1 "static-node"
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "GITHUB_TOKEN is required" "$err"
+  [[ ! -s "$GH_LOG" ]]
+  no_network
+  finish_case
+}
+
+test_publish_lookup_failure_does_not_create() {
+  begin_case
+  local assets="${case_dir}/assets" err="${case_dir}/err" status=0
+  mkdir -p "$assets"
+  pack_asset "$assets" v24.11.1 "static-node"
+  export GITHUB_TOKEN=token-should-not-leak
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "not a missing release" "$err"
+  [[ ! -s "$GH_LOG" ]]
+  grep -qF "api.github.com/repos/example/node-static-build-service/releases/tags/node-v24.11.1" "$CURL_LOG"
+  if grep -qF "token-should-not-leak" "$CURL_LOG" "$err"; then
+    finish_case
+    return 1
+  fi
+  finish_case
+}
+
+# --- workflow file --------------------------------------------------------
+
+test_workflow_shape() {
+  python3 - "$workflow" "$script" <<'PY'
+import sys
+import yaml
+
+workflow, script = sys.argv[1:]
+
+class Loader(yaml.SafeLoader):
+    pass
+
+for key, resolvers in list(Loader.yaml_implicit_resolvers.items()):
+    Loader.yaml_implicit_resolvers[key] = [
+        item for item in resolvers if item[0] != "tag:yaml.org,2002:bool"
+    ]
+
+with open(workflow, encoding="utf-8") as fh:
+    raw = fh.read()
+    fh.seek(0)
+    doc = yaml.load(fh, Loader=Loader)
+
+text = raw
+if "--clobber" in text:
+    raise SystemExit("workflow contains --clobber")
+if "secrets." in text:
+    raise SystemExit("workflow references a stored secret")
+for line in text.splitlines():
+    stripped = line.strip()
+    if stripped.startswith(("push:", "pull_request:", "schedule:")):
+        raise SystemExit(f"forbidden trigger line: {stripped}")
+
+on = doc["on"]
+if list(on) != ["workflow_dispatch"]:
+    raise SystemExit(f"triggers are {list(on)}")
+major = on["workflow_dispatch"]["inputs"]["major"]
+if major["default"] != "all":
+    raise SystemExit("major default is not all")
+if major["options"] != ["all", "22", "24", "26"]:
+    raise SystemExit(f"major options are {major['options']}")
+
+if doc["permissions"] != {}:
+    raise SystemExit(f"workflow permissions are {doc['permissions']}")
+if str(doc["concurrency"]["cancel-in-progress"]).lower() != "false":
+    raise SystemExit("concurrency cancels in progress")
+if "github.repository" not in doc["concurrency"]["group"]:
+    raise SystemExit("concurrency group is not per repository")
+
+jobs = doc["jobs"]
+if list(jobs) != ["plan", "compile", "release"]:
+    raise SystemExit(f"jobs are {list(jobs)}")
+
+def run_text(job):
+    parts = []
+    for step in job["steps"]:
+        if "run" in step:
+            parts.append(step["run"])
+    return "\n".join(parts)
+
+writers = [name for name, job in jobs.items() if job["permissions"].get("contents") == "write"]
+if writers != ["release"]:
+    raise SystemExit(f"contents write jobs: {writers}")
+if jobs["plan"]["permissions"] != {"contents": "read"}:
+    raise SystemExit("plan is not read-only")
+if jobs["compile"]["permissions"] != {"contents": "read"}:
+    raise SystemExit("compile is not read-only")
+if jobs["compile"]["timeout-minutes"] != 300:
+    raise SystemExit("compile timeout is not 300 minutes")
+if not (60 <= jobs["compile"]["timeout-minutes"] <= 360):
+    raise SystemExit("compile timeout is outside the hosted limit")
+if str(jobs["compile"]["strategy"]["fail-fast"]).lower() != "false":
+    raise SystemExit("compile matrix fail-fast is not false")
+if "github.event.repository.private == false" not in jobs["compile"]["if"]:
+    raise SystemExit("compile is missing the public guard")
+if "github.event.repository.private == false" not in jobs["release"]["if"]:
+    raise SystemExit("release is missing the public guard")
+
+for job in jobs.values():
+    for step in job["steps"]:
+        if step.get("uses", "").startswith("actions/checkout"):
+            if str(step["with"]["persist-credentials"]).lower() != "false":
+                raise SystemExit("checkout persists credentials")
+        if step.get("uses", "").startswith("actions/upload-artifact"):
+            if step["with"].get("retention-days") != 1:
+                raise SystemExit("artifact retention is not 1 day")
+
+compile_run = run_text(jobs["compile"])
+docker_at = compile_run.index("docker build")
+run_at = compile_run.index("docker run")
+unset_at = compile_run.index("unset GH_TOKEN GITHUB_TOKEN")
+if not (unset_at < docker_at < run_at):
+    raise SystemExit("credentials are not cleared before docker")
+docker_block = compile_run[run_at:]
+for forbidden in ("GH_TOKEN", "GITHUB_TOKEN", "PUBLISH_GITHUB_REPO", "secrets."):
+    if forbidden in docker_block:
+        raise SystemExit(f"docker run block contains {forbidden}")
+if "-e NODE_VERSION" not in docker_block or "check-and-build.sh" not in docker_block:
+    raise SystemExit("compile does not pin NODE_VERSION into check-and-build.sh")
+if "nodejs.org" in compile_run:
+    raise SystemExit("compile resolves versions again")
+
+plan_run = run_text(jobs["plan"])
+if "docker run" in plan_run or "release upload" in plan_run:
+    raise SystemExit("plan job builds or publishes")
+release_run = run_text(jobs["release"])
+if "docker" in release_run:
+    raise SystemExit("release job starts docker")
+if "fromJson(needs.plan.outputs.versions)" not in text:
+    raise SystemExit("compile does not pin the planned versions")
+if "--latest=false" not in open(script, encoding="utf-8").read():
+    raise SystemExit("publish script dropped --latest=false")
+print("workflow shape ok")
+PY
+}
+
+test_node_version_pin_still_exists() {
+  grep -q 'NODE_VERSION' "${root}/check-and-build.sh"
+}
+
+ok "pins stable full versions and ignores rc, non-src, and arm64 assets" test_pins_stable_versions
+ok "existing tar.xz skips a rebuild when the sha sidecar is absent" test_present_tar_skips_even_without_sha
+ok "a major that is not in the index is skipped" test_missing_major_skips
+ok "a major that only has a release candidate is skipped" test_rc_only_major_skips
+ok "a private repository skips planning without network" test_private_skips_without_network
+ok "an unset public flag refuses to plan" test_private_unset_refuses
+ok "majors other than 22, 24, and 26 are rejected" test_unsupported_major
+ok "a broken index is an error, not a clean skip" test_bad_index_is_not_a_skip
+ok "HTTP 401 is an auth failure, not a missing release" test_auth_failure_is_not_missing
+ok "HTTP 500 is an API failure, not a missing release" test_server_error_is_not_missing
+ok "a network status is not a missing release" test_network_status_is_not_missing
+ok "an index download failure names the network and leaks no token" test_index_download_failure_is_not_a_skip
+ok "a missing offline fixture is not treated as HTTP 404" test_missing_fixture_is_not_a_404
+ok "a missing release is created without an overwrite flag" test_publish_creates_without_overwrite_flag
+ok "assets that already exist are not uploaded again" test_publish_skips_existing_assets
+ok "a partial release tolerates a missing sha256 sidecar" test_publish_partial_upload_and_missing_sha
+ok "only the missing sha256 is uploaded when the tarball exists" test_publish_uploads_only_missing_sha
+ok "an already produced signature is uploaded" test_publish_includes_existing_signature
+ok "a checksum mismatch stops before GitHub is called" test_publish_checksum_mismatch_before_github
+ok "a missing local tarball does not create a release" test_publish_missing_tarball_does_not_create
+ok "publish refuses a private repository" test_publish_private_refuses
+ok "publish without a token does not call GitHub" test_publish_live_without_token_does_not_call_github
+ok "a failed release lookup does not create a release" test_publish_lookup_failure_does_not_create
+ok "workflow file is manual, public-gated, and split by permission" test_workflow_shape
+ok "check-and-build.sh still accepts a pinned NODE_VERSION" test_node_version_pin_still_exists
+
+if [[ "$fail" -ne 0 ]]; then
+  say "${fail} check(s) failed"
+  exit 1
+fi
+say "all offline checks passed"
