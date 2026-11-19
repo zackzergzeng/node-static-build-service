@@ -70,7 +70,7 @@ default `UTC`). Common environment variables:
 | `RUN_ON_START` | `0` | Set to `1` to run one job as soon as the container starts |
 | `TZ` | `UTC` | Time zone for the schedule and log timestamps |
 | `JOBS` | CPU count, capped at one job per 2 GiB of RAM | `make -j` parallelism |
-| `WITHOUT_NPM` | `0` | `1` passes `--without-npm` and writes a local `...-local` tree, which is not published. `WITH_NPM=0` is the same exclusion. npm and npx are JavaScript scripts, not static executables |
+| `WITHOUT_NPM` | `0` | `1` passes `--without-npm` and writes a local `...-local` tree, which is not published. npm and npx are JavaScript scripts, not static executables |
 | `WITHOUT_COREPACK` | `0` | `1` passes `--without-corepack` only when this Node version still has that option. The result is also a `-local` archive and is not published. Node.js 26 rejects this setting |
 | `OPENSSL_VERSION` | empty | Replace the OpenSSL bundled with Node.js |
 | `SKIP_GPG_VERIFY` | `0` | Set to `1` to skip signature checks (prints a warning; not recommended) |
@@ -132,7 +132,7 @@ work/                                 # keyring cache and in-flight downloads
 ```
 
 The canonical name is `node-vX.Y.Z-linux-x64.tar.xz` (or `linux-arm64`).
-`WITHOUT_NPM=1` (or `WITH_NPM=0`) or `WITHOUT_COREPACK=1` writes `node-vX.Y.Z-linux-x64-local`
+`WITHOUT_NPM=1` or `WITHOUT_COREPACK=1` writes `node-vX.Y.Z-linux-x64-local`
 instead, and that file is not uploaded as the canonical release asset.
 An old local directory with the canonical name but without npm, npx, and
 the license files is rejected. Remove it and rebuild. It is not reused.
@@ -365,7 +365,7 @@ of `build-node.yml`.
 
 - A real run of `.github/workflows/build-node.yml` for the canonical full archive (no compile or publish has been measured)
 - A real `docker build` and `docker run` of this image
-- A complete compile to a finished `node` binary, including the default npm layout and a `WITH_NPM=0` local tree
+- A complete compile to a finished `node` binary, including the default npm layout and a `WITHOUT_NPM=1` local tree
 - arm64
 - `OPENSSL_VERSION`
 - A live webhook (`plain`, WeCom, DingTalk, or Feishu)
@@ -397,7 +397,7 @@ follow their own licenses:
 - The default archive also ships the [npm CLI](https://github.com/npm/cli/blob/latest/LICENSE)
   bundled with that Node.js release, which is Artistic License 2.0, plus the
   licenses of npm's own dependencies. Those archives include `LICENSE.npm`.
-  `WITH_NPM=0` omits npm.
+  `WITHOUT_NPM=1` omits npm.
 - The fully static binary links musl and libstdc++. musl is MIT. libstdc++
   is covered by the GCC Runtime Library Exception, which permits static
   linking into a non-GPL program when the compilation process is eligible.

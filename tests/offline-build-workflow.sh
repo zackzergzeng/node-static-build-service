@@ -68,7 +68,7 @@ begin_case() {
   export PATH="${stub}:${orig_path}"
   export GH_BIN="${stub}/gh"
   export REPO_PRIVATE=false
-  unset GITHUB_TOKEN GH_TOKEN RELEASE_FIXTURE_DIR
+  unset GITHUB_TOKEN GH_TOKEN RELEASE_FIXTURE_DIR WITH_NPM
 }
 
 finish_case() {
@@ -680,23 +680,22 @@ test_configure_args_follow_upstream_help() {
   local old_help new_help
   old_help=$'  --without-npm    do not install npm\n  --without-corepack    do not install the bundled Corepack\n'
   new_help=$'  --without-npm    do not install npm\n  --with-corepack    do install the bundled Corepack\n'
-  printf '%s' "$old_help" | WITH_NPM=1 WITHOUT_COREPACK=0 bash "$build" --select-configure-args >"$out"
+  printf '%s' "$old_help" | WITHOUT_NPM=0 WITHOUT_COREPACK=0 bash "$build" --select-configure-args >"$out"
   [[ "$(cat "$out")" == $'--enable-static\n--fully-static' ]]
   printf '%s' "$old_help" | WITHOUT_COREPACK=1 bash "$build" --select-configure-args >"$out"
   [[ "$(cat "$out")" == $'--enable-static\n--fully-static\n--without-corepack' ]]
-  printf '%s' "$old_help" | WITH_NPM=0 bash "$build" --select-configure-args >"$out"
+  printf '%s' "$old_help" | WITHOUT_NPM=1 bash "$build" --select-configure-args >"$out"
   [[ "$(cat "$out")" == $'--enable-static\n--fully-static\n--without-npm' ]]
   printf '%s' "$new_help" | WITHOUT_COREPACK=1 bash "$build" --select-configure-args >"$out" 2>"$err" || status=$?
   [[ "$status" -ne 0 ]]
   grep -qF "WITHOUT_COREPACK=1 is not supported" "$err"
-  [[ "$(WITH_NPM=1 WITHOUT_COREPACK=0 bash "$build" --print-distribution)" == "canonical" ]]
-  [[ "$(WITH_NPM=0 bash "$build" --print-distribution)" == "local" ]]
+  [[ "$(WITHOUT_NPM=0 WITHOUT_COREPACK=0 bash "$build" --print-distribution)" == "canonical" ]]
   [[ "$(WITHOUT_NPM=1 bash "$build" --print-distribution)" == "local" ]]
-  [[ "$(WITHOUT_NPM=0 bash "$build" --print-distribution)" == "canonical" ]]
   [[ "$(WITHOUT_COREPACK=1 bash "$build" --print-distribution)" == "local" ]]
-  WITHOUT_NPM=1 WITH_NPM=1 bash "$build" --print-distribution >"$out" 2>"$err" || status=$?
+  status=0
+  WITH_NPM=0 bash "$build" --print-distribution >"$out" 2>"$err" || status=$?
   [[ "$status" -ne 0 ]]
-  grep -qF "conflicts with WITH_NPM" "$err"
+  grep -qF "WITH_NPM is not supported" "$err"
   finish_case
 }
 
@@ -715,11 +714,11 @@ test_package_layout_smoke() {
   chmod 755 "${pkg}/bin/node"
   ln -s ../lib/node_modules/npm/bin/npm-cli.js "${pkg}/bin/npm"
   ln -s ../lib/node_modules/npm/bin/npx-cli.js "${pkg}/bin/npx"
-  DATA_DIR="${case_dir}/data" WITH_NPM=1 \
+  DATA_DIR="${case_dir}/data" WITHOUT_NPM=0 \
     bash "${root}/check-and-build.sh" --check-package-layout "${pkg}" \
     >"${case_dir}/out" 2>"$err"
   rm -f "${pkg}/LICENSE.npm"
-  DATA_DIR="${case_dir}/data" WITH_NPM=1 \
+  DATA_DIR="${case_dir}/data" WITHOUT_NPM=0 \
     bash "${root}/check-and-build.sh" --check-package-layout "${pkg}" \
     >"${case_dir}/out" 2>"$err" || status=$?
   [[ "$status" -ne 0 ]]

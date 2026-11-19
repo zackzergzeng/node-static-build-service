@@ -40,9 +40,8 @@ Environment:
   WITHOUT_NPM=0            Default installs Node's bundled npm and npx.
                            Set to 1 to pass --without-npm. That tree is named
                            with a -local suffix and is not published as the
-                           canonical release asset. WITH_NPM=0 is the same
-                           exclusion. npm and npx are JavaScript scripts, not
-                           static executables.
+                           canonical release asset. npm and npx are JavaScript
+                           scripts, not static executables.
   WITHOUT_COREPACK=0       Default keeps Node's own Corepack default. Set to
                            1 to pass --without-corepack when this Node version
                            still has that option (22 and 24). Node 26 has no
@@ -140,38 +139,19 @@ select_configure_args() {
       die "WITHOUT_COREPACK=1 is not supported by this Node configure (no --without-corepack). Node 26 leaves Corepack off unless --with-corepack is passed, and this build does not pass --with-corepack."
     fi
   fi
-  if [[ "${WITH_NPM}" != "1" ]]; then
+  if [[ "${WITHOUT_NPM}" == "1" ]]; then
     if [[ "${help}" == *"--without-npm"* ]]; then
       printf '%s\n' --without-npm
     else
-      die "WITH_NPM=0 is not supported by this Node configure (no --without-npm)"
+      die "WITHOUT_NPM=1 is not supported by this Node configure (no --without-npm)"
     fi
-  fi
-}
-
-# WITHOUT_NPM is the exclusion. WITH_NPM=0 remains the same switch.
-resolve_npm_exclusion() {
-  local without="${WITHOUT_NPM:-}" with="${WITH_NPM:-}"
-  if [[ -n "${without}" && "${without}" != "0" && "${without}" != "1" ]]; then
-    die "WITHOUT_NPM must be 0 or 1"
-  fi
-  if [[ -n "${with}" && "${with}" != "0" && "${with}" != "1" ]]; then
-    die "WITH_NPM must be 0 or 1"
-  fi
-  if [[ "${without}" == "1" && "${with}" == "1" ]] || [[ "${without}" == "0" && "${with}" == "0" ]]; then
-    die "WITHOUT_NPM=${without} conflicts with WITH_NPM=${with}"
-  fi
-  if [[ "${without}" == "1" || "${with}" == "0" ]]; then
-    WITH_NPM=0
-  else
-    WITH_NPM=1
   fi
 }
 
 # canonical: default full distribution, archive node-<version>-linux-<arch>.
 # local: an explicit exclusion. That tree must not use the canonical name.
 distribution_scope() {
-  if [[ "${WITH_NPM}" == "1" && "${WITHOUT_COREPACK}" == "0" ]]; then
+  if [[ "${WITHOUT_NPM}" == "0" && "${WITHOUT_COREPACK}" == "0" ]]; then
     printf '%s\n' canonical
   else
     printf '%s\n' local
@@ -182,8 +162,11 @@ distribution_scope() {
 [[ -z "${NODE_VERSION}" || "${NODE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   die "NODE_VERSION must look like v24.22.3"
 [[ "${KEYRING_MAX_AGE_DAYS}" =~ ^[0-9]+$ ]] || die "KEYRING_MAX_AGE_DAYS must be an integer"
-resolve_npm_exclusion
-for flag in WITH_NPM WITHOUT_COREPACK SKIP_GPG_VERIFY KEEP_SOURCE; do
+if [[ -n "${WITH_NPM+x}" ]]; then
+  die "WITH_NPM is not supported; use WITHOUT_NPM=0 or WITHOUT_NPM=1"
+fi
+WITHOUT_NPM="${WITHOUT_NPM:-0}"
+for flag in WITHOUT_NPM WITHOUT_COREPACK SKIP_GPG_VERIFY KEEP_SOURCE; do
   case "${!flag}" in 0|1) ;; *) die "${flag} must be 0 or 1" ;; esac
 done
 case "${NOTIFY_FORMAT}" in plain|wecom|dingtalk|feishu) ;; *) die "NOTIFY_FORMAT must be plain, wecom, dingtalk or feishu" ;; esac
@@ -316,7 +299,7 @@ default_jobs() {
 
 # --- Build steps --------------------------------------------------------------
 # These use the globals set before the build: version, archive, ossl,
-# source_dir, staging, build_log, JOBS, WITH_NPM, OPENSSL_VERSION and
+# source_dir, staging, build_log, JOBS, WITHOUT_NPM, OPENSSL_VERSION and
 # OPENSSL_CONFIG_ARCH. verify_static sets runtime_openssl and npm_version.
 
 # The image provides every tool; fail early with a clear message if not.
@@ -383,7 +366,7 @@ compile_node() {
   while IFS= read -r arg; do
     [[ -n "${arg}" ]] && args+=("${arg}")
   done < <(printf '%s\n' "${help}" | select_configure_args)
-  if [[ "${WITH_NPM}" == "1" ]]; then
+  if [[ "${WITHOUT_NPM}" == "0" ]]; then
     log "[3/5] configuring (npm: installing the copy bundled with Node.js)"
   else
     log "[3/5] configuring (npm: skipped)"
@@ -433,7 +416,7 @@ assert_package_complete() {
     die "incomplete package at ${root}: missing bin/node. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
   [[ -s "${root}/LICENSE" && -s "${root}/NOTICE" ]] ||
     die "incomplete package at ${root}: missing LICENSE or NOTICE. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
-  if [[ "${WITH_NPM}" == "1" ]]; then
+  if [[ "${WITHOUT_NPM}" == "0" ]]; then
     require_npm_layout "${root}"
     [[ -s "${root}/LICENSE.npm" ]] ||
       die "incomplete package at ${root}: missing LICENSE.npm. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
@@ -451,7 +434,7 @@ verify_static() {
     [[ "${runtime_openssl}" == "${OPENSSL_VERSION}" ]] ||
       die "unexpected runtime OpenSSL ${runtime_openssl}, expected ${OPENSSL_VERSION}"
   fi
-  if [[ "${WITH_NPM}" == "1" ]]; then
+  if [[ "${WITHOUT_NPM}" == "0" ]]; then
     require_npm_layout "${staging}"
     expected_npm="$("${node_bin}" -p "require('${source_dir}/deps/npm/package.json').version")"
     # npm and npx start with #!/usr/bin/env node. This PATH puts the packaged
@@ -472,7 +455,7 @@ verify_static() {
   file "${node_bin}"
 }
 
-# Keep bin/ only (plus lib/, where npm lives, with WITH_NPM=1).
+# Keep bin/ only (plus lib/, where npm lives, unless WITHOUT_NPM=1).
 # LICENSE and NOTICE are added after the staging directory is renamed into place.
 prune_output() {
   local entry base
@@ -480,7 +463,7 @@ prune_output() {
     [[ -e "${entry}" || -L "${entry}" ]] || continue
     base="$(basename "${entry}")"
     [[ "${base}" == bin ]] && continue
-    [[ "${WITH_NPM}" == "1" && "${base}" == lib ]] && continue
+    [[ "${WITHOUT_NPM}" == "0" && "${base}" == lib ]] && continue
     rm -rf "${entry}"
   done
 }
@@ -529,7 +512,7 @@ pack_output() {
 
 # Copy redistribution notices into $1 (the artifact directory).
 # Pass 1 as $2 on a fresh build: Node's LICENSE is required, and npm's LICENSE
-# is required when WITH_NPM=1. On a re-pack of an existing tree, missing
+# is required unless WITHOUT_NPM=1. On a re-pack of an existing tree, missing
 # licenses are only warned about.
 add_distribution_files() {
   local dest="$1" require="${2:-0}" npm_lic
@@ -543,7 +526,7 @@ add_distribution_files() {
     log "WARNING: Node.js LICENSE is missing from ${dest}; packing without it"
   fi
 
-  if [[ "${WITH_NPM}" == "1" ]]; then
+  if [[ "${WITHOUT_NPM}" == "0" ]]; then
     npm_lic="${dest}/lib/node_modules/npm/LICENSE"
     if [[ -f "${npm_lic}" ]]; then
       cp -f "${npm_lic}" "${dest}/LICENSE.npm"
@@ -660,7 +643,7 @@ gpg --verify node-${version}-linux-x64.tar.xz.asc node-${version}-linux-x64.tar.
 Replace \`x64\` with \`arm64\` as needed. A \`.manifest.json\` asset records
 that this archive is a full distribution and repeats its sha256. An older
 asset with the same tar name but no manifest is not treated as this package
-and is not overwritten. \`WITH_NPM=0\` and \`WITHOUT_COREPACK=1\` stay on
+and is not overwritten. \`WITHOUT_NPM=1\` and \`WITHOUT_COREPACK=1\` stay on
 the build machine under a \`-local\` name and are not uploaded here.
 
 ## Build

@@ -106,8 +106,8 @@ work/
 ```
 
 默认包名就是 `node-vX.Y.Z-linux-x64.tar.xz`（arm 为 `linux-arm64`），内容是
-静态 `node` 加上这份 Node 自带的 npm 和 npx。`WITHOUT_NPM=1`（或原来的
-`WITH_NPM=0`）或 `WITHOUT_COREPACK=1` 会写成同名的 `-local` 目录，只留在本机，不会当作
+静态 `node` 加上这份 Node 自带的 npm 和 npx。`WITHOUT_NPM=1` 或
+`WITHOUT_COREPACK=1` 会写成同名的 `-local` 目录，只留在本机，不会当作
 规范 Release 资产上传。旧的本地目录如果叫这个规范名、但里面没有 npm、npx
 和许可证文件，会被拒绝。删掉那个目录再编。不会拿它冒充完整包。
 
@@ -273,7 +273,7 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 
 **尚未测试：** `.github/workflows/build-node.yml` 编规范完整包的真实运行
 （没有测量过完整编译或发布）、真实的 `docker build` / `docker run`、完整编译、arm64、
-`OPENSSL_VERSION`、`WITH_NPM=0` 的本地包、真实 webhook、GitHub Release 发布、
+`OPENSSL_VERSION`、`WITHOUT_NPM=1` 的本地包、真实 webhook、GitHub Release 发布、
 `SIGN_KEY_ID` 签名，以及在完整编译产物中打包 `LICENSE` / `NOTICE`。
 
 本仓库的 CI 只跑 ShellCheck、Hadolint 和一次 `docker build` 冒烟（验证镜像能构建、

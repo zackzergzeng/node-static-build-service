@@ -16,7 +16,7 @@ Node.js releases and compiles a fully static `node` on a schedule.
   static `bin/node` plus the npm and npx bundled with that release, with
   `LICENSE`, `LICENSE.npm`, and `NOTICE`. A `.manifest.json` records
   `distribution=full` and the archive sha256.
-- `WITHOUT_NPM=1` (same as `WITH_NPM=0`) and `WITHOUT_COREPACK=1` are local exclusions. Their output
+- `WITHOUT_NPM=1` and `WITHOUT_COREPACK=1` are local exclusions. Their output
   is `...-local` and is not published as the canonical asset.
 - `--without-corepack` is passed only when `WITHOUT_COREPACK=1` and the
   Node version still accepts it. Node.js 26 rejects that setting. The
