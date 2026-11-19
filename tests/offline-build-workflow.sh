@@ -577,6 +577,23 @@ if "-e NODE_VERSION" not in docker_block or "check-and-build.sh" not in docker_b
 if "nodejs.org" in compile_run:
     raise SystemExit("compile resolves versions again")
 
+def step_env(job, step_name):
+    for step in job["steps"]:
+        if step.get("name") == step_name:
+            return step.get("env") or {}
+    raise SystemExit(f"missing step {step_name}")
+
+token_expr = "${{ github.token }}"
+plan_env = step_env(jobs["plan"], "Resolve missing public releases")
+release_env = step_env(jobs["release"], "Publish missing assets")
+if plan_env.get("GITHUB_TOKEN") != token_expr:
+    raise SystemExit("plan step does not pass github.token")
+if release_env.get("GITHUB_TOKEN") != token_expr:
+    raise SystemExit("publish step does not pass github.token")
+for step in jobs["compile"]["steps"]:
+    if "GITHUB_TOKEN" in (step.get("env") or {}) or "GH_TOKEN" in (step.get("env") or {}):
+        raise SystemExit("compile step env maps a GitHub token")
+
 plan_run = run_text(jobs["plan"])
 if "docker run" in plan_run or "release upload" in plan_run:
     raise SystemExit("plan job builds or publishes")
