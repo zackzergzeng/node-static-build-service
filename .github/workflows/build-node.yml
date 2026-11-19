@@ -1,0 +1,250 @@
+# Manual build of fully static Node.js binaries for a public repository.
+#
+# The only trigger is workflow_dispatch. Push, pull request, and schedule are
+# absent on purpose. Changing the repository from private to public does not
+# start a run; somebody has to run this workflow again after it is public.
+#
+# While repository.private is true, the plan job records a skip. Compile and
+# publish do not run. The compile container is not given GH_TOKEN or
+# GITHUB_TOKEN. The release job is the only job with contents: write, and it
+# uses the per-run GITHUB_TOKEN. No personal access token is involved.
+
+name: Build static Node.js
+
+run-name: Build static Node.js (${{ inputs.major || 'all' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      major:
+        description: >-
+          all builds the latest stable source of majors 22, 24, and 26.
+          Choose one major to build a single line first.
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - "22"
+          - "24"
+          - "26"
+
+permissions: {}
+
+concurrency:
+  group: build-node-${{ github.repository }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan pinned versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      # Literal fallbacks keep a failed lookup from expanding an empty matrix.
+      has_work: ${{ steps.decide.outputs.has_work || 'false' }}
+      versions: ${{ steps.decide.outputs.versions || '[]' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve missing public releases
+        id: decide
+        env:
+          # Boolean false becomes an empty environment value. Force the strings.
+          REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
+          MAJOR_INPUT: ${{ inputs.major }}
+        run: |
+          set -euo pipefail
+          if [[ "$REPO_PRIVATE" == "true" ]]; then
+            echo "This repository is private. Version lookup, build, and publish are skipped."
+            echo "Changing the repository to public does not start this workflow."
+            echo "After it is public, run this workflow again from the Actions tab."
+            {
+              echo "has_work=false"
+              echo "versions=[]"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$REPO_PRIVATE" != "false" ]]; then
+            echo "repository.private did not evaluate to true or false. Not building." >&2
+            exit 1
+          fi
+          case "${MAJOR_INPUT:-all}" in
+            all) majors="22,24,26" ;;
+            22|24|26) majors="$MAJOR_INPUT" ;;
+            *)
+              echo "unsupported major input" >&2
+              exit 1
+              ;;
+          esac
+          list="${RUNNER_TEMP}/node-versions.txt"
+          bash .github/scripts/node-release.sh plan \
+            --majors "$majors" \
+            --repo "$GITHUB_REPOSITORY" > "$list"
+          json="$(jq -Rsc 'split("\n") | map(select(length > 0))' "$list")"
+          if [[ "$json" == "[]" ]]; then
+            echo "No missing linux-x64 assets to build."
+            {
+              echo "has_work=false"
+              echo "versions=[]"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Pinned versions: ${json}"
+          {
+            echo "has_work=true"
+            echo "versions=${json}"
+          } >> "$GITHUB_OUTPUT"
+
+  compile:
+    name: Compile ${{ matrix.version }}
+    needs: plan
+    if: >-
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.has_work == 'true' &&
+      github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJson(needs.plan.outputs.versions) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space on the hosted runner
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache
+          df -h /
+
+      - name: Compile the pinned source version
+        id: built
+        env:
+          NODE_VERSION: ${{ matrix.version }}
+          REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [[ "$REPO_PRIVATE" != "false" ]]; then
+            echo "refusing to compile: repository.private is not false" >&2
+            exit 1
+          fi
+          if [[ "$(uname -m)" != "x86_64" ]]; then
+            echo "refusing to compile: this workflow builds linux-x64 and the runner is $(uname -m)" >&2
+            exit 1
+          fi
+          if [[ ! "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]]; then
+            echo "refusing unexpected NODE_VERSION" >&2
+            exit 1
+          fi
+          data="${RUNNER_TEMP:?}/node-data"
+          mkdir -p "$data"
+          # Drop release credentials before any docker process is started.
+          unset GH_TOKEN GITHUB_TOKEN
+          docker build -t node-static-build-service .
+          docker run --rm \
+            -e NODE_VERSION \
+            -e TZ=UTC \
+            -v "${data}:/data" \
+            node-static-build-service \
+            check-and-build.sh
+          tar_path="${data}/output/node-${NODE_VERSION}-linux-x64.tar.xz"
+          sha_path="${tar_path}.sha256"
+          asc_path="${tar_path}.asc"
+          if [[ ! -s "$tar_path" || ! -s "$sha_path" ]]; then
+            echo "compile did not produce the tar.xz and sha256 sidecar" >&2
+            exit 1
+          fi
+          stage="${RUNNER_TEMP:?}/node-artifact"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp "$tar_path" "$sha_path" "$stage/"
+          if [[ -s "$asc_path" ]]; then
+            cp "$asc_path" "$stage/"
+          fi
+          echo "stage=${stage}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ matrix.version }}-linux-x64
+          path: ${{ steps.built.outputs.stage }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload compile log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-log-${{ matrix.version }}
+          path: ${{ runner.temp }}/node-data/logs
+          retention-days: 1
+          if-no-files-found: ignore
+
+  release:
+    name: Publish releases
+    needs: [plan, compile]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      github.event.repository.private == false &&
+      needs.plan.outputs.has_work == 'true' &&
+      (needs.compile.result == 'success' || needs.compile.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download built packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: node-v*-linux-x64
+          path: dist
+          merge-multiple: false
+
+      - name: Publish missing assets
+        env:
+          REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          found=0
+          for dir in dist/node-v*-linux-x64; do
+            found=1
+            base="$(basename "$dir")"
+            if [[ ! "$base" =~ ^node-(v(22|24|26)\.[0-9]+\.[0-9]+)-linux-x64$ ]]; then
+              echo "unexpected artifact directory: ${base}" >&2
+              exit 1
+            fi
+            bash .github/scripts/node-release.sh publish \
+              --version "${BASH_REMATCH[1]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --assets-dir "$dir"
+          done
+          if [[ "$found" -eq 0 ]]; then
+            echo "no linux-x64 artifacts to publish" >&2
+            exit 1
+          fi

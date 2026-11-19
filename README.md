@@ -193,6 +193,56 @@ gpg --verify node-v24.22.3-linux-x64.tar.xz.asc node-v24.22.3-linux-x64.tar.xz
 Post your public key on the same repository (for example in the README or a
 release) so users can check signatures.
 
+## GitHub-hosted build (manual, dormant)
+
+`.github/workflows/build-node.yml` is a manual workflow for a future
+**public** repository. It has not been run. There is no measured compile or
+publish to report.
+
+The only trigger is `workflow_dispatch`. Push, pull request, and schedule do
+not start it. Making the repository public does not start it either. After
+the repository is public, start it by hand: **Actions → Build static Node.js
+→ Run workflow**.
+
+While `repository.private` is true, that manual run skips version lookup,
+compilation, and publishing. The plan job still starts, long enough to write
+the skip into the log. Compile and publish jobs do not start. GitHub's
+documentation says standard GitHub-hosted runners are free for public
+repositories; private repositories draw from the account's Actions minutes.
+This guard is what skips the build. It is not a separate billing switch.
+
+The `major` input defaults to `all`. The run reads
+<https://nodejs.org/dist/index.json> and selects the newest stable source
+release of Node.js 22, 24, and 26, using the same rule as
+`check-and-build.sh` (`vMAJOR.MINOR.PATCH` and a `src` file). Those exact
+versions are pinned for the rest of the run through the existing
+`NODE_VERSION` setting. Choose `22`, `24`, or `26` to build one line first.
+A major with no stable source release yet is skipped. A version whose
+`node-vX.Y.Z` release already has `node-vX.Y.Z-linux-x64.tar.xz` is not
+rebuilt. A missing `.sha256` sidecar does not by itself cause a rebuild.
+
+The build uses `ubuntu-latest` (Linux x64) and this repository's Alpine
+image. The compile job can read the repository and does not receive
+`GH_TOKEN` or `GITHUB_TOKEN`. Upstream signature and SHA-256 checks, the
+static-link check, and `LICENSE` / `NOTICE` packaging stay in
+`check-and-build.sh`. The release job, with `contents: write`, publishes
+with the per-run `GITHUB_TOKEN`. No personal access token is required, and
+this workflow does not add a signing secret. A `.tar.xz.asc` is uploaded
+only when the build already produced one.
+
+Release tags look like `node-v24.11.1`. They stay separate from project tags
+such as `0.1.0` and are created with `--latest=false`. `gh release upload`
+is called without `--clobber`, so existing assets are left in place,
+including a partial upload from an earlier run. Each compile job times out
+after 300 minutes, under the six-hour limit of GitHub-hosted runners. The
+majors are separate jobs, so they do not share one timeout. The `.tar.xz`
+and `.sha256` move to the publish job as Actions artifacts kept for one day.
+Download the GitHub Release, not the artifact.
+
+`tests/offline-build-workflow.sh` checks the planning and publish decisions
+with local fixtures. It does not compile Node.js, contact GitHub, or create
+a release.
+
 ### Fetching a build
 
 Do **not** use the repository's "Latest" release or
@@ -276,8 +326,13 @@ This is an early public draft. Please treat it as such.
 - Cleanup after a failed build
 - Rejection of a dynamically linked binary
 
+**Covered offline (no Node.js compile):** `tests/offline-build-workflow.sh`
+checks version pinning, the private-repository guard, missing-release
+handling, and the shape of `build-node.yml`.
+
 **Not yet tested:**
 
+- A real run of `.github/workflows/build-node.yml` (no compile or publish has been measured)
 - A real `docker build` and `docker run` of this image
 - A complete compile to a finished `node` binary
 - arm64

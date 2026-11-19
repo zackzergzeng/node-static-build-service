@@ -1,0 +1,47 @@
+[
+  {
+    "version": "v26.2.0-rc.1",
+    "files": ["src", "linux-x64"],
+    "lts": false
+  },
+  {
+    "version": "v26.1.0",
+    "files": ["linux-x64"],
+    "lts": false
+  },
+  {
+    "version": "v26.0.0",
+    "files": ["src", "linux-x64"],
+    "lts": false
+  },
+  {
+    "version": "v24.11.1",
+    "files": ["src", "linux-x64"],
+    "lts": "Krypton"
+  },
+  {
+    "version": "v24.11.0",
+    "files": ["src", "linux-x64"],
+    "lts": "Krypton"
+  },
+  {
+    "version": "v24.0.0-rc.4",
+    "files": ["src"],
+    "lts": false
+  },
+  {
+    "version": "v23.11.0",
+    "files": ["src", "linux-x64"],
+    "lts": false
+  },
+  {
+    "version": "v22.21.1",
+    "files": ["src", "linux-x64"],
+    "lts": "Jod"
+  },
+  {
+    "version": "v22.21.0",
+    "files": ["src"],
+    "lts": "Jod"
+  }
+]
