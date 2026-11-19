@@ -18,7 +18,12 @@ services:
     #   - seccomp=unconfined
     environment:
       NODE_MAJOR: "24"
+      # Default full distribution. "0" keeps a local node-only tree
+      # named with -local; it is not the canonical release asset.
       WITH_NPM: "1"
+      # "1" passes --without-corepack only when this Node still has it.
+      # Node 26 rejects that setting. The result is also -local.
+      # WITHOUT_COREPACK: "0"
       TZ: UTC
       # TZ: Asia/Shanghai
       CRON_SCHEDULE: "15 4 * * *"

@@ -37,10 +37,16 @@ Environment:
                            Override those three directories individually.
   JOBS                     make -j value. Default: CPU count, capped at one
                            job per 2 GiB of memory.
-  WITH_NPM=1               Default. Install Node's bundled npm and npx. The
-                           archive name ends in -full. Set to 0 for a node-only
-                           -minimal archive. npm and npx are JavaScript
-                           scripts, not static executables.
+  WITH_NPM=1               Default. Install Node's bundled npm and npx.
+                           Set to 0 for a local node-only tree. That tree is
+                           named with a -local suffix and is not published as
+                           the canonical release asset. npm and npx are
+                           JavaScript scripts, not static executables.
+  WITHOUT_COREPACK=0       Default keeps Node's own Corepack default. Set to
+                           1 to pass --without-corepack when this Node version
+                           still has that option (22 and 24). Node 26 has no
+                           such option and the request fails. A value of 1
+                           also forces the -local name and is not published.
   OPENSSL_VERSION          Replace the bundled OpenSSL (downloaded and
                            SHA256-checked from the OpenSSL GitHub release).
                            Unset: keep the OpenSSL shipped with Node.js.
@@ -76,10 +82,18 @@ USAGE
 
 CHECK_ONLY=0
 SELECT_CONFIGURE_ARGS=0
+PRINT_DISTRIBUTION=0
+CHECK_PACKAGE_LAYOUT=0
+PACKAGE_LAYOUT_DIR=""
 case "${1:-}" in
   "") ;;
   --check) CHECK_ONLY=1 ;;
   --select-configure-args) SELECT_CONFIGURE_ARGS=1 ;;
+  --print-distribution) PRINT_DISTRIBUTION=1 ;;
+  --check-package-layout)
+    PACKAGE_LAYOUT_DIR="${2:?}"
+    CHECK_PACKAGE_LAYOUT=1
+    ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -94,6 +108,7 @@ KEYRING_URL="${NODE_RELEASE_KEYRING_URL:-https://github.com/nodejs/release-keys/
 NODE_MAJOR="${NODE_MAJOR:-24}"
 NODE_VERSION="${NODE_VERSION:-}"
 WITH_NPM="${WITH_NPM:-1}"
+WITHOUT_COREPACK="${WITHOUT_COREPACK:-0}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-}"
 SKIP_GPG_VERIFY="${SKIP_GPG_VERIFY:-0}"
 NODE_KEYRING="${NODE_KEYRING:-}"
@@ -109,31 +124,38 @@ ts() { date '+%Y-%m-%d %H:%M:%S %Z'; }
 log() { echo "$(ts) $*"; }
 die() { echo "$(ts) ERROR: $*" >&2; exit 1; }
 
-# Flags that do not depend on the install prefix. --prefix is added by the
-# caller. Corepack stays off: pass --without-corepack only when this Node
-# still has that option. Node 25+ has --with-corepack and defaults it off;
-# passing --with-corepack would install Corepack, so it is never selected.
+# Flags other than --prefix. The default passes no Corepack flag, so Node
+# keeps its own default. --with-corepack is never passed. WITHOUT_COREPACK=1
+# is accepted only when --without-corepack is still a real option.
 select_configure_args() {
   local help
   help="$(cat)"
   [[ -n "${help}" ]] || die "configure --help produced no output"
   printf '%s\n' --enable-static
   printf '%s\n' --fully-static
-  if [[ "${help}" == *"--without-corepack"* ]]; then
-    printf '%s\n' --without-corepack
-  elif [[ "${help}" != *"--with-corepack"* ]]; then
-    die "configure --help has neither --without-corepack nor --with-corepack"
+  if [[ "${WITHOUT_COREPACK}" == "1" ]]; then
+    if [[ "${help}" == *"--without-corepack"* ]]; then
+      printf '%s\n' --without-corepack
+    else
+      die "WITHOUT_COREPACK=1 is not supported by this Node configure (no --without-corepack). Node 26 leaves Corepack off unless --with-corepack is passed, and this build does not pass --with-corepack."
+    fi
   fi
   if [[ "${WITH_NPM}" != "1" ]]; then
-    printf '%s\n' --without-npm
+    if [[ "${help}" == *"--without-npm"* ]]; then
+      printf '%s\n' --without-npm
+    else
+      die "WITH_NPM=0 is not supported by this Node configure (no --without-npm)"
+    fi
   fi
 }
 
-artifact_variant() {
-  if [[ "${WITH_NPM}" == "1" ]]; then
-    printf '%s\n' full
+# canonical: default full distribution, archive node-<version>-linux-<arch>.
+# local: an explicit exclusion. That tree must not use the canonical name.
+distribution_scope() {
+  if [[ "${WITH_NPM}" == "1" && "${WITHOUT_COREPACK}" == "0" ]]; then
+    printf '%s\n' canonical
   else
-    printf '%s\n' minimal
+    printf '%s\n' local
   fi
 }
 
@@ -141,13 +163,17 @@ artifact_variant() {
 [[ -z "${NODE_VERSION}" || "${NODE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   die "NODE_VERSION must look like v24.22.3"
 [[ "${KEYRING_MAX_AGE_DAYS}" =~ ^[0-9]+$ ]] || die "KEYRING_MAX_AGE_DAYS must be an integer"
-for flag in WITH_NPM SKIP_GPG_VERIFY KEEP_SOURCE; do
+for flag in WITH_NPM WITHOUT_COREPACK SKIP_GPG_VERIFY KEEP_SOURCE; do
   case "${!flag}" in 0|1) ;; *) die "${flag} must be 0 or 1" ;; esac
 done
 case "${NOTIFY_FORMAT}" in plain|wecom|dingtalk|feishu) ;; *) die "NOTIFY_FORMAT must be plain, wecom, dingtalk or feishu" ;; esac
 
 if [[ "${SELECT_CONFIGURE_ARGS}" -eq 1 ]]; then
   select_configure_args
+  exit 0
+fi
+if [[ "${PRINT_DISTRIBUTION}" -eq 1 ]]; then
+  distribution_scope
   exit 0
 fi
 
@@ -383,12 +409,14 @@ require_npm_layout() {
 
 assert_package_complete() {
   local root="$1"
-  [[ -x "${root}/bin/node" ]] || die "incomplete package: missing bin/node"
+  [[ -x "${root}/bin/node" ]] ||
+    die "incomplete package at ${root}: missing bin/node. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
   [[ -s "${root}/LICENSE" && -s "${root}/NOTICE" ]] ||
-    die "incomplete package: missing LICENSE or NOTICE"
+    die "incomplete package at ${root}: missing LICENSE or NOTICE. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
   if [[ "${WITH_NPM}" == "1" ]]; then
     require_npm_layout "${root}"
-    [[ -s "${root}/LICENSE.npm" ]] || die "incomplete package: missing LICENSE.npm"
+    [[ -s "${root}/LICENSE.npm" ]] ||
+      die "incomplete package at ${root}: missing LICENSE.npm. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
   fi
 }
 
@@ -437,6 +465,11 @@ prune_output() {
   done
 }
 
+if [[ "${CHECK_PACKAGE_LAYOUT}" -eq 1 ]]; then
+  assert_package_complete "${PACKAGE_LAYOUT_DIR}"
+  exit 0
+fi
+
 # --- Which version? ---------------------------------------------------------
 if [[ -n "${NODE_VERSION}" ]]; then
   version="v${NODE_VERSION#v}"
@@ -447,8 +480,12 @@ else
   log "latest Node.js v${NODE_MAJOR} release: ${version} (${ARCH})"
 fi
 
-variant="$(artifact_variant)"
-name="node-${version}-linux-${ARCH}-${variant}"
+distribution_scope="$(distribution_scope)"
+if [[ "${distribution_scope}" == "canonical" ]]; then
+  name="node-${version}-linux-${ARCH}"
+else
+  name="node-${version}-linux-${ARCH}-local"
+fi
 final_dir="${OUTPUT_ROOT}/${name}"
 package="${OUTPUT_ROOT}/${name}.tar.xz"
 
@@ -459,6 +496,14 @@ pack_output() {
   mv -f "${tmp}" "${package}"
   (cd "${OUTPUT_ROOT}" && sha256sum "${name}.tar.xz" > "${name}.tar.xz.sha256.tmp" &&
      mv -f "${name}.tar.xz.sha256.tmp" "${name}.tar.xz.sha256")
+  if [[ "${distribution_scope}" == "canonical" ]]; then
+    jq -n \
+      --arg archive "$(basename "${package}")" \
+      --arg sha "$(awk 'NR==1 { print tolower($1) }' "${package}.sha256")" \
+      '{distribution:"full", archive:$archive, sha256:$sha, npm:true, npx:true,
+        licenses:["LICENSE","LICENSE.npm","NOTICE"]}' \
+      > "${package}.manifest.json"
+  fi
   log "packed: ${package} ($(cut -d' ' -f1 "${package}.sha256"))"
 }
 
@@ -506,8 +551,11 @@ file in this directory. A full archive also includes npm's license in
 LICENSE.npm (and at lib/node_modules/npm/LICENSE). npm and npx are
 JavaScript scripts run by bin/node through #!/usr/bin/env node; they are
 not static executables. Put this archive's bin directory first on PATH.
-Corepack, yarn, and pnpm are not included. This build does not include
-the TC39 Temporal JavaScript API.
+Corepack follows this Node.js version's default install. This build does
+not pass --with-corepack and does not download yarn or pnpm.
+WITHOUT_COREPACK=1 is a local exclusion only, and only where configure
+still accepts --without-corepack. This build does not include the TC39
+Temporal JavaScript API.
 NOTICE
 }
 
@@ -571,25 +619,29 @@ It is **not affiliated with, endorsed by, or sponsored by** the OpenJS
 Foundation or the Node.js project.
 
 The \`node\` binary is fully statically linked (\`--enable-static --fully-static\`)
-and **cannot load native addons**. A \`-full\` archive also contains the
+and **cannot load native addons**. This canonical archive also contains the
 npm and npx bundled with this Node.js release. Those are JavaScript
 scripts, not static executables. Put the archive's \`bin\` directory first
-on \`PATH\` so \`#!/usr/bin/env node\` runs this \`node\`. Corepack is not
-included. The TC39 Temporal JavaScript API is not included.
+on \`PATH\` so \`#!/usr/bin/env node\` runs this \`node\`. Corepack follows
+that Node.js version's own default. This build does not pass
+\`--with-corepack\` and does not download yarn or pnpm. The TC39 Temporal
+JavaScript API is not included.
 
 Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${version}
 
 ## Verify a download
 
 \`\`\`sh
-sha256sum -c node-${version}-linux-x64-full.tar.xz.sha256   # macOS: shasum -a 256 -c
+sha256sum -c node-${version}-linux-x64.tar.xz.sha256   # macOS: shasum -a 256 -c
 # If a .asc asset is present, import the project's public key, then:
-gpg --verify node-${version}-linux-x64-full.tar.xz.asc node-${version}-linux-x64-full.tar.xz
+gpg --verify node-${version}-linux-x64.tar.xz.asc node-${version}-linux-x64.tar.xz
 \`\`\`
 
-Replace \`x64\` with \`arm64\` as needed. \`WITH_NPM=0\` archives use
-\`-minimal\` instead of \`-full\`. Older unsuffixed \`linux-x64.tar.xz\`
-assets are node-only builds and are not reused.
+Replace \`x64\` with \`arm64\` as needed. A \`.manifest.json\` asset records
+that this archive is a full distribution and repeats its sha256. An older
+asset with the same tar name but no manifest is not treated as this package
+and is not overwritten. \`WITH_NPM=0\` and \`WITHOUT_COREPACK=1\` stay on
+the build machine under a \`-local\` name and are not uploaded here.
 
 ## Build
 
@@ -660,6 +712,14 @@ publish_artifacts() {
   local rc=0 file tag
   LAST_PUBLISH_UPLOADED=0
   tag="node-${version}"
+  if [[ "${distribution_scope}" != "canonical" ]]; then
+    log "not publishing ${package}: exclusions produce a -local archive, not the canonical full asset"
+    return 0
+  fi
+  if [[ ! -s "${package}.manifest.json" ]]; then
+    log "WARNING: refusing to publish ${package} without a full-distribution manifest"
+    return 1
+  fi
 
   if [[ ! "${PUBLISH_GITHUB_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
     log "WARNING: PUBLISH_GITHUB_REPO must look like owner/repo"
@@ -677,7 +737,7 @@ publish_artifacts() {
     return 1
   fi
 
-  for file in "${package}" "${package}.sha256"; do
+  for file in "${package}" "${package}.sha256" "${package}.manifest.json"; do
     if [[ ! -s "${file}" ]]; then
       log "WARNING: missing ${file}"
       rc=1

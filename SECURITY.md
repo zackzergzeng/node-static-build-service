@@ -33,7 +33,7 @@ Node.js binaries, OpenSSL sources, or webhook endpoints.
   avoids that obligation for the project itself.
 - If you distribute the static `node` binary this tool produces, you must
   comply with the Node.js license and the licenses of its bundled
-  dependencies. A `-full` archive also includes the bundled npm tree and
+  dependencies. A `canonical` archive also includes the bundled npm tree and
   `LICENSE.npm`. npm and npx are JavaScript scripts; they are not static
   ELF programs, and this `node` still cannot load native addons. See the
   License section in the README.

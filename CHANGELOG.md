@@ -12,15 +12,19 @@ Node.js releases and compiles a fully static `node` on a schedule.
 
 ### Changed
 
-- The default archive is a **full** static Node.js distribution: `bin/node`
-  plus the npm and npx bundled with that release. Filenames end in `-full`.
-  `WITH_NPM=0` builds a `-minimal` node-only archive. Those names do not
-  match older unsuffixed `linux-x64` assets, so a new build is not skipped
-  because a node-only package was already published.
-- `./configure` passes `--without-corepack` only when that flag is still in
-  `./configure --help`. Node.js 26 omits it and does not enable Corepack.
-  Yarn and pnpm are not downloaded. The image does not install Rust, so the
-  TC39 Temporal JavaScript API stays disabled.
+- The default archive is the canonical `node-vX.Y.Z-linux-<arch>.tar.xz`:
+  static `bin/node` plus the npm and npx bundled with that release, with
+  `LICENSE`, `LICENSE.npm`, and `NOTICE`. A `.manifest.json` records
+  `distribution=full` and the archive sha256.
+- `WITH_NPM=0` and `WITHOUT_COREPACK=1` are local exclusions. Their output
+  is `...-local` and is not published as the canonical asset.
+- `--without-corepack` is passed only when `WITHOUT_COREPACK=1` and the
+  Node version still accepts it. Node.js 26 rejects that setting. The
+  default passes neither Corepack flag. Yarn and pnpm are not downloaded.
+  The image does not install Rust, so the TC39 Temporal JavaScript API
+  stays disabled.
+- An existing canonical tar without that manifest is not treated as a full
+  package and is not overwritten.
 
 ### Added
 
@@ -29,7 +33,7 @@ Node.js releases and compiles a fully static `node` on a schedule.
 - Optional OpenSSL replacement, bundled npm (default), webhook notifications
 - Each `.tar.xz` includes the Node.js `LICENSE` and a `NOTICE` stating that
   the build is unofficial and that a fully static `node` cannot load native
-  addons. A `-full` archive also includes `LICENSE.npm`
+  addons. The default archive also includes `LICENSE.npm`
 - Optional publish to GitHub Releases (`PUBLISH_GITHUB_REPO`, `GH_TOKEN`)
   under artifact tags like `node-v24.22.3` (created with `--latest=false` so
   they do not replace the project's own "Latest" release), plus optional GPG

@@ -90,45 +90,49 @@ docker rm -f node-static-build && docker rmi node-static-build-service
 宿主机数据目录（例如 `./data` 或 `/opt/node-static-build`）下：
 
 ```
-output/node-v24.22.3-linux-x64-full/bin/node
-output/node-v24.22.3-linux-x64-full/bin/npm      # 指向随包的 npm
-output/node-v24.22.3-linux-x64-full/bin/npx
-output/node-v24.22.3-linux-x64-full/lib/node_modules/npm/
-output/node-v24.22.3-linux-x64-full/LICENSE
-output/node-v24.22.3-linux-x64-full/LICENSE.npm
-output/node-v24.22.3-linux-x64-full/NOTICE
-output/node-v24.22.3-linux-x64-full.tar.xz
-output/node-v24.22.3-linux-x64-full.tar.xz.sha256
-output/node-v24.22.3-linux-x64-full.tar.xz.asc   # 仅在设置了 SIGN_KEY_ID 时生成
+output/node-v24.22.3-linux-x64/bin/node
+output/node-v24.22.3-linux-x64/bin/npm      # 指向随包的 npm
+output/node-v24.22.3-linux-x64/bin/npx
+output/node-v24.22.3-linux-x64/lib/node_modules/npm/
+output/node-v24.22.3-linux-x64/LICENSE
+output/node-v24.22.3-linux-x64/LICENSE.npm
+output/node-v24.22.3-linux-x64/NOTICE
+output/node-v24.22.3-linux-x64.tar.xz
+output/node-v24.22.3-linux-x64.tar.xz.sha256
+output/node-v24.22.3-linux-x64.tar.xz.asc   # 仅在设置了 SIGN_KEY_ID 时生成
 logs/check-and-build.log
-logs/build-node-v24.22.3-linux-x64-full.log
+logs/build-node-v24.22.3-linux-x64.log
 work/
 ```
 
-默认 `WITH_NPM=1`，包名以 `-full` 结尾，包含这份 Node 自带的 npm 和 npx。
-`WITH_NPM=0` 使用 `-minimal`，只有 `node`。这两个名字都和以前不带后缀的
-`linux-x64` 包不同，所以不会把旧的纯二进制缓存或 Release 资产当成新的完整包。
+默认包名就是 `node-vX.Y.Z-linux-x64.tar.xz`（arm 为 `linux-arm64`），内容是
+静态 `node` 加上这份 Node 自带的 npm 和 npx。`WITH_NPM=0` 或
+`WITHOUT_COREPACK=1` 会写成同名的 `-local` 目录，只留在本机，不会当作
+规范 Release 资产上传。旧的本地目录如果叫这个规范名、但里面没有 npm、npx
+和许可证文件，会被拒绝。删掉那个目录再编。不会拿它冒充完整包。
 
 `bin/npm` 和 `bin/npx` 是 JavaScript 脚本的符号链接，shebang 为
 `#!/usr/bin/env node`，不是静态 ELF。把这个 `bin` 目录放在 `PATH` 最前面，
 否则 `env` 会找到宿主机上的另一个 `node`：
 
 ```sh
-export PATH="/opt/node-v24.22.3-linux-x64-full/bin:$PATH"
+export PATH="/opt/node-v24.22.3-linux-x64/bin:$PATH"
 ```
 
-不安装 Corepack。22 和 24 的 `./configure --help` 里还有 `--without-corepack`，
-脚本会传入；26 只有默认关闭的 `--with-corepack`，脚本不传这个参数，也不会
-下载 yarn 或 pnpm。镜像不安装 Rust，因此不包含 TC39 Temporal JavaScript API。
-这和 Temporal 服务不是一回事。完全静态的 `node` 仍然不能加载 native addon。
+默认不传 `--without-corepack`，也不传 `--with-corepack`。22 和 24 因此保持
+上游自己的 Corepack 默认值；26 只有显式 `--with-corepack` 才会装 Corepack，
+本构建不传它，也不会下载 yarn 或 pnpm。`WITHOUT_COREPACK=1` 只在该版本的
+configure 仍有 `--without-corepack` 时有效，26 会直接失败。镜像不安装 Rust，
+因此不包含 TC39 Temporal JavaScript API。这和 Temporal 服务不是一回事。
+完全静态的 `node` 仍然不能加载 native addon。
 
 校验并解包：
 
 ```sh
-sha256sum -c node-v24.22.3-linux-x64-full.tar.xz.sha256   # macOS 用 shasum -a 256 -c
-tar -xJf node-v24.22.3-linux-x64-full.tar.xz
-file node-v24.22.3-linux-x64-full/bin/node   # 应显示 statically linked
-ls node-v24.22.3-linux-x64-full/bin/npm node-v24.22.3-linux-x64-full/LICENSE
+sha256sum -c node-v24.22.3-linux-x64.tar.xz.sha256   # macOS 用 shasum -a 256 -c
+tar -xJf node-v24.22.3-linux-x64.tar.xz
+file node-v24.22.3-linux-x64/bin/node   # 应显示 statically linked
+ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE
 ```
 
 ## 分发产物
@@ -193,10 +197,10 @@ gpg --verify node-v24.22.3-linux-x64.tar.xz.asc node-v24.22.3-linux-x64.tar.xz
 （`v主版本.次版本.修订号`，且文件列表包含 `src`）为 22、24、26 各选最新稳定
 源码版本。选中的完整版本号会通过已有的 `NODE_VERSION` 固定在这一次运行里。
 想先试一条线，把 `major` 选成 `22`、`24` 或 `26`。某个主版本还没有稳定源码时，
-这一条会被跳过。`node-vX.Y.Z` 这个 Release 上如果已经有
-`node-vX.Y.Z-linux-x64-full.tar.xz`，就不会重编。旧的不带 `-full` 的
-`linux-x64.tar.xz` 不算已有。旁边缺少 `.sha256` 不会单独触发重编。新的
-`-full` 资产会追加到同一个 Release，已有资产不会被覆盖。
+这一条会被跳过。GitHub 上这条工作流只编规范的完整包，没有精简包选项。
+Release 上如果已经有同名 tar，并且有对得上的 `.sha256` 和
+`distribution=full` 的 `.manifest.json`，就不会重编。只有旧 tar、没有这份
+清单时，运行失败，资产留在原地，不会覆盖。需要自行删掉该资产后再跑。
 
 构建使用 `ubuntu-latest`（Linux x64）和本仓库的 Alpine 镜像。编译作业只有
 仓库读权限，容器里没有 `GH_TOKEN` 或 `GITHUB_TOKEN`。上游签名和 SHA-256
@@ -264,12 +268,12 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 `--check`、GPG 验签、`configure` 及开始编译、失败清理、拒绝动态链接的二进制。
 
 **离线已覆盖**（不编译 Node.js）：`tests/offline-build-workflow.sh` 检查版本固定、
-私有仓库守卫、缺失 Release 的判断、`-full` 资产名、Corepack 的 configure 参数，
+私有仓库守卫、缺失 Release 的判断、规范资产名、Corepack 的 configure 参数，
 以及 `build-node.yml` 的结构。
 
-**尚未测试：** `.github/workflows/build-node.yml` 在改成默认 `-full` 之后的真实运行
+**尚未测试：** `.github/workflows/build-node.yml` 编规范完整包的真实运行
 （没有测量过完整编译或发布）、真实的 `docker build` / `docker run`、完整编译、arm64、
-`OPENSSL_VERSION`、`WITH_NPM=0` 的 `-minimal` 包、真实 webhook、GitHub Release 发布、
+`OPENSSL_VERSION`、`WITH_NPM=0` 的本地包、真实 webhook、GitHub Release 发布、
 `SIGN_KEY_ID` 签名，以及在完整编译产物中打包 `LICENSE` / `NOTICE`。
 
 本仓库的 CI 只跑 ShellCheck、Hadolint 和一次 `docker build` 冒烟（验证镜像能构建、

@@ -164,21 +164,23 @@ jobs:
           docker run --rm \
             -e NODE_VERSION \
             -e WITH_NPM=1 \
+            -e WITHOUT_COREPACK=0 \
             -e TZ=UTC \
             -v "${data}:/data" \
             node-static-build-service \
             check-and-build.sh
-          tar_path="${data}/output/node-${NODE_VERSION}-linux-x64-full.tar.xz"
+          tar_path="${data}/output/node-${NODE_VERSION}-linux-x64.tar.xz"
           sha_path="${tar_path}.sha256"
+          manifest_path="${tar_path}.manifest.json"
           asc_path="${tar_path}.asc"
-          if [[ ! -s "$tar_path" || ! -s "$sha_path" ]]; then
-            echo "compile did not produce the tar.xz and sha256 sidecar" >&2
+          if [[ ! -s "$tar_path" || ! -s "$sha_path" || ! -s "$manifest_path" ]]; then
+            echo "compile did not produce the tar.xz, sha256, and full-distribution manifest" >&2
             exit 1
           fi
           stage="${RUNNER_TEMP:?}/node-artifact"
           rm -rf "$stage"
           mkdir -p "$stage"
-          cp "$tar_path" "$sha_path" "$stage/"
+          cp "$tar_path" "$sha_path" "$manifest_path" "$stage/"
           if [[ -s "$asc_path" ]]; then
             cp "$asc_path" "$stage/"
           fi
@@ -187,7 +189,7 @@ jobs:
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: node-${{ matrix.version }}-linux-x64-full
+          name: node-${{ matrix.version }}-linux-x64
           path: ${{ steps.built.outputs.stage }}
           retention-days: 1
           if-no-files-found: error
@@ -223,7 +225,7 @@ jobs:
       - name: Download built packages
         uses: actions/download-artifact@v4
         with:
-          pattern: node-v*-linux-x64-full
+          pattern: node-v*-linux-x64
           path: dist
           merge-multiple: false
 
@@ -235,10 +237,10 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           found=0
-          for dir in dist/node-v*-linux-x64-full; do
+          for dir in dist/node-v*-linux-x64; do
             found=1
             base="$(basename "$dir")"
-            if [[ ! "$base" =~ ^node-(v(22|24|26)\.[0-9]+\.[0-9]+)-linux-x64-full$ ]]; then
+            if [[ ! "$base" =~ ^node-(v(22|24|26)\.[0-9]+\.[0-9]+)-linux-x64$ ]]; then
               echo "unexpected artifact directory: ${base}" >&2
               exit 1
             fi

@@ -36,8 +36,11 @@ Usage:
   node-release.sh plan --repo owner/name --majors 22,24,26 [--index FILE]
   node-release.sh publish --repo owner/name --version vX.Y.Z --assets-dir DIR
 
-plan prints full versions that still need node-<version>-linux-x64-full.tar.xz.
-publish uploads that archive, its .sha256, and an optional .asc.
+plan prints versions whose canonical node-<version>-linux-x64.tar.xz is
+missing. An existing tar without a matching full-distribution manifest is
+an error, not a build, and is not overwritten.
+publish uploads that archive, its .sha256, its .manifest.json, and an
+optional .asc.
 
 Environment:
   REPO_PRIVATE=false     Required. true skips plan and blocks publish.
@@ -188,6 +191,61 @@ require_full_archive() {
   done
 }
 
+canonical_names() {
+  local version="$1"
+  canon_tar="node-${version}-linux-x64.tar.xz"
+  canon_sha="${canon_tar}.sha256"
+  canon_manifest="${canon_tar}.manifest.json"
+}
+
+read_asset() {
+  local name="$1" dest="$2" id=""
+  if [[ -n "${RELEASE_FIXTURE_DIR:-}" ]]; then
+    [[ -f "${RELEASE_FIXTURE_DIR}/files/${name}" ]] ||
+      die "existing ${canon_tar} is not a verified full distribution and will not be overwritten (missing ${name})"
+    cp "${RELEASE_FIXTURE_DIR}/files/${name}" "${dest}"
+    return
+  fi
+  id="$(jq -r --arg n "${name}" '.assets[] | select(.name == $n) | .id' "${rel_body}")"
+  [[ "${id}" =~ ^[0-9]+$ ]] ||
+    die "existing ${canon_tar} is not a verified full distribution and will not be overwritten (no id for ${name})"
+  curl --silent --show-error --location --fail \
+    --retry 2 --connect-timeout 30 --max-time 60 \
+    -H "Accept: application/octet-stream" \
+    -H "@${tmp}/auth-header" \
+    -o "${dest}" \
+    "https://api.github.com/repos/${repo}/releases/assets/${id}" ||
+    die "existing ${canon_tar} is not a verified full distribution and will not be overwritten (could not read ${name})"
+}
+
+# 0 = build, 1 = already verified. Dies when the canonical tar exists but
+# cannot be shown to be a full distribution.
+canonical_release_state() {
+  local version="$1"
+  local manifest_sha="" sidecar_sha=""
+  canonical_names "${version}"
+  if ! asset_present "${canon_tar}"; then
+    echo "build: ${version} missing ${canon_tar}" >&2
+    return 0
+  fi
+  if ! asset_present "${canon_sha}" || ! asset_present "${canon_manifest}"; then
+    die "existing ${canon_tar} is not a verified full distribution and will not be overwritten"
+  fi
+  read_asset "${canon_sha}" "${tmp}/sidecar.sha256"
+  read_asset "${canon_manifest}" "${tmp}/full.manifest.json"
+  sidecar_sha="$(awk 'NR==1 { print tolower($1) }' "${tmp}/sidecar.sha256")"
+  manifest_sha="$(jq -r '.sha256 // empty' "${tmp}/full.manifest.json" | tr 'A-F' 'a-f')"
+  if ! jq -e --arg archive "${canon_tar}" --arg sha "${sidecar_sha}" \
+      '.distribution == "full" and .archive == $archive and (.sha256 | ascii_downcase) == $sha and .npm == true and .npx == true' \
+      "${tmp}/full.manifest.json" >/dev/null; then
+    die "existing ${canon_tar} is not a verified full distribution and will not be overwritten"
+  fi
+  [[ "${manifest_sha}" == "${sidecar_sha}" && "${sidecar_sha}" =~ ^[0-9a-f]{64}$ ]] ||
+    die "existing ${canon_tar} is not a verified full distribution and will not be overwritten"
+  echo "present: ${version} already has verified full ${canon_tar}" >&2
+  return 1
+}
+
 asset_present() {
   local name="$1"
   local result="" rc=0
@@ -219,11 +277,12 @@ It is **not affiliated with, endorsed by, or sponsored by** the OpenJS
 Foundation or the Node.js project.
 
 The node binary is fully statically linked (--enable-static --fully-static)
-and **cannot load native addons**. The -full archive also contains the npm
-and npx bundled with this Node.js release. Those are JavaScript scripts,
-not static executables. Put the archive's bin directory first on PATH so
-#!/usr/bin/env node runs this node. Corepack is not included. The TC39
-Temporal JavaScript API is not included.
+and **cannot load native addons**. This canonical archive also contains the
+npm and npx bundled with this Node.js release. Those are JavaScript
+scripts, not static executables. Put the archive's bin directory first on
+PATH so #!/usr/bin/env node runs this node. Corepack follows that Node.js
+version's own default. This build does not pass --with-corepack and does
+not download yarn or pnpm. The TC39 Temporal JavaScript API is not included.
 
 The tag node-${version} is a Node.js build. It is separate from
 node-static-build-service project tags such as 0.1.0, and this release is
@@ -235,9 +294,11 @@ Verify a download with sha256sum -c on the .sha256 asset (macOS: shasum -a 256 -
 If a .asc asset is present, verify it with gpg --verify against the tar.xz.
 
 The archive includes the Node.js LICENSE, npm's LICENSE.npm, and a NOTICE.
-OpenSSL is the copy bundled with this Node.js release. This workflow
-publishes the linux-x64-full asset. Existing assets are not overwritten.
-The source version was pinned from https://nodejs.org/dist/index.json.
+A .manifest.json asset says distribution=full and repeats the archive
+sha256. OpenSSL is the copy bundled with this Node.js release. This
+workflow publishes the canonical linux-x64 asset. Existing assets are not
+overwritten. The source version was pinned from
+https://nodejs.org/dist/index.json.
 NOTES
 }
 
@@ -271,9 +332,8 @@ upload_asset() {
   fi
   if [[ ! -s "$file" ]]; then
     case "$kind" in
-      sha)
-        echo "WARNING: sha256 sidecar missing; continuing without ${base}" >&2
-        return 0
+      sha|manifest)
+        die "refusing to publish ${tag} without ${base}"
         ;;
       asc) return 0 ;;
       tar) die "local tarball missing: ${file}" ;;
@@ -294,7 +354,7 @@ upload_asset() {
 cmd_plan() {
   local majors="22,24,26"
   local index_file=""
-  local version="" major="" m="" index_path="" asset=""
+  local version="" major="" m="" index_path=""
   local -a major_list=() selected=()
   local -A seen=()
 
@@ -366,19 +426,15 @@ cmd_plan() {
     [[ "$version" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] || die "index returned unexpected version '${version}' for major ${major}"
     [[ "$version" == "v${major}."* ]] || die "index returned ${version} for major ${major}"
 
-    asset="node-${version}-linux-x64-full.tar.xz"
     tag="node-${version}"
     load_release "$tag"
     case "$rel_status" in
       404)
-        echo "build: ${version} missing ${asset} (release not found)" >&2
+        echo "build: ${version} missing node-${version}-linux-x64.tar.xz (release not found)" >&2
         selected+=("$version")
         ;;
       200)
-        if asset_present "$asset"; then
-          echo "present: ${version} already has ${asset}" >&2
-        else
-          echo "build: ${version} missing ${asset}" >&2
+        if canonical_release_state "${version}"; then
           selected+=("$version")
         fi
         ;;
@@ -393,7 +449,7 @@ cmd_plan() {
 
 cmd_publish() {
   local version="" assets_dir=""
-  local tar="" sha="" asc=""
+  local tar="" sha="" asc="" manifest="" manifest_sha="" sidecar_sha=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -426,21 +482,34 @@ cmd_publish() {
   [[ -d "$assets_dir" ]] || die "assets directory not found: ${assets_dir}"
 
   tag="node-${version}"
-  tar="${assets_dir}/node-${version}-linux-x64-full.tar.xz"
+  canonical_names "${version}"
+  tar="${assets_dir}/${canon_tar}"
   if [[ -s "${tar}" ]]; then
     require_full_archive "${tar}"
   fi
   sha="${tar}.sha256"
   asc="${tar}.asc"
+  manifest="${assets_dir}/${canon_manifest}"
   if [[ -s "$tar" && -s "$sha" ]]; then
     if ! (cd "$assets_dir" && sha256sum --strict --quiet -c "$(basename "$sha")"); then
       die "checksum mismatch for $(basename "$tar")"
     fi
   fi
+  if [[ -s "$tar" && -s "$manifest" && -s "$sha" ]]; then
+    manifest_sha="$(jq -r '.sha256 // empty' "$manifest" | tr 'A-F' 'a-f')"
+    sidecar_sha="$(awk 'NR==1 { print tolower($1) }' "$sha")"
+    [[ "$manifest_sha" == "$sidecar_sha" ]] ||
+      die "manifest sha256 does not match ${canon_sha}"
+  fi
 
   arm_cleanup
   token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
   load_release "$tag"
+  if [[ "$rel_status" == "200" ]] && asset_present "${canon_tar}"; then
+    if ! asset_present "${canon_sha}" || ! asset_present "${canon_manifest}"; then
+      die "existing ${canon_tar} is not a verified full distribution and will not be overwritten"
+    fi
+  fi
   if [[ "$rel_status" == "404" && ! -s "$tar" ]]; then
     die "local tarball missing for ${tag}; release was not created"
   fi
@@ -449,6 +518,7 @@ cmd_publish() {
   fi
   upload_asset tar "$tar"
   upload_asset sha "$sha"
+  upload_asset manifest "$manifest"
   upload_asset asc "$asc"
 }
 

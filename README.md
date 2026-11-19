@@ -22,8 +22,8 @@ depend on the host libc.
    `pubring.kbx`, cached under `/data/work/keyring/` for 7 days), then download
    the source tarball and check its SHA256.
 4. Extract a fresh source tree, optionally replace the bundled OpenSSL,
-   then `./configure --enable-static --fully-static` (and `--without-corepack`
-   only when that option still exists). `make install` goes into a staging
+   then `./configure --enable-static --fully-static`. Corepack is left at
+   that Node.js version's own default unless `WITHOUT_COREPACK=1`. `make install` goes into a staging
    directory. The script checks the version and confirms with `readelf` that
    `bin/node` has no dynamic interpreter and no `NEEDED` entries. The default
    package keeps `bin/` and `lib/` so the bundled npm and npx are usable,
@@ -70,7 +70,8 @@ default `UTC`). Common environment variables:
 | `RUN_ON_START` | `0` | Set to `1` to run one job as soon as the container starts |
 | `TZ` | `UTC` | Time zone for the schedule and log timestamps |
 | `JOBS` | CPU count, capped at one job per 2 GiB of RAM | `make -j` parallelism |
-| `WITH_NPM` | `1` | Install the npm bundled with that Node.js release. The archive name ends in `-full`. Set to `0` for a node-only `-minimal` archive. npm and npx are JavaScript scripts, not static executables |
+| `WITH_NPM` | `1` | Install the npm bundled with that Node.js release. `0` builds a local node-only tree named `...-local`, which is not published as the canonical asset. npm and npx are JavaScript scripts, not static executables |
+| `WITHOUT_COREPACK` | `0` | `1` passes `--without-corepack` only when this Node version still has that option. The result is also a `-local` archive and is not published. Node.js 26 rejects this setting |
 | `OPENSSL_VERSION` | empty | Replace the OpenSSL bundled with Node.js |
 | `SKIP_GPG_VERIFY` | `0` | Set to `1` to skip signature checks (prints a warning; not recommended) |
 | `NODE_KEYRING` | empty | Local keyring for offline or air-gapped use, e.g. mounted at `/data/pubring.kbx` |
@@ -115,24 +116,26 @@ Under the host directory mounted at `/data` (for example `./data` or
 `/opt/node-static-build`):
 
 ```
-output/node-v24.22.3-linux-x64-full/bin/node
-output/node-v24.22.3-linux-x64-full/bin/npm      # symlink into the bundled npm
-output/node-v24.22.3-linux-x64-full/bin/npx
-output/node-v24.22.3-linux-x64-full/lib/node_modules/npm/
-output/node-v24.22.3-linux-x64-full/LICENSE
-output/node-v24.22.3-linux-x64-full/LICENSE.npm
-output/node-v24.22.3-linux-x64-full/NOTICE
-output/node-v24.22.3-linux-x64-full.tar.xz
-output/node-v24.22.3-linux-x64-full.tar.xz.sha256
-output/node-v24.22.3-linux-x64-full.tar.xz.asc   # only when SIGN_KEY_ID is set
+output/node-v24.22.3-linux-x64/bin/node
+output/node-v24.22.3-linux-x64/bin/npm      # symlink into the bundled npm
+output/node-v24.22.3-linux-x64/bin/npx
+output/node-v24.22.3-linux-x64/lib/node_modules/npm/
+output/node-v24.22.3-linux-x64/LICENSE
+output/node-v24.22.3-linux-x64/LICENSE.npm
+output/node-v24.22.3-linux-x64/NOTICE
+output/node-v24.22.3-linux-x64.tar.xz
+output/node-v24.22.3-linux-x64.tar.xz.sha256
+output/node-v24.22.3-linux-x64.tar.xz.asc   # only when SIGN_KEY_ID is set
 logs/check-and-build.log
-logs/build-node-v24.22.3-linux-x64-full.log
+logs/build-node-v24.22.3-linux-x64.log
 work/                                 # keyring cache and in-flight downloads
 ```
 
-`WITH_NPM=0` uses the `-minimal` suffix instead of `-full` and omits npm.
-That name is not the same as an older unsuffixed `linux-x64` archive, so a
-new default build does not reuse a previously cached node-only tree.
+The canonical name is `node-vX.Y.Z-linux-x64.tar.xz` (or `linux-arm64`).
+`WITH_NPM=0` or `WITHOUT_COREPACK=1` writes `node-vX.Y.Z-linux-x64-local`
+instead, and that file is not uploaded as the canonical release asset.
+An old local directory with the canonical name but without npm, npx, and
+the license files is rejected. Remove it and rebuild. It is not reused.
 
 `bin/npm` and `bin/npx` are symlinks to JavaScript scripts whose shebang is
 `#!/usr/bin/env node`. They are not statically linked ELF programs. Put this
@@ -140,13 +143,14 @@ new default build does not reuse a previously cached node-only tree.
 `npm` will run whatever `node` `env` finds first:
 
 ```sh
-export PATH="/opt/node-v24.22.3-linux-x64-full/bin:$PATH"
+export PATH="/opt/node-v24.22.3-linux-x64/bin:$PATH"
 ```
 
-Corepack is not installed. Node.js 22 and 24 still accept `--without-corepack`,
-and the script passes it. Node.js 26 only has `--with-corepack`, which
-defaults to off, so the script omits the option and does not pass
-`--with-corepack`. Yarn and pnpm are not downloaded.
+By default the script does not pass `--without-corepack` or `--with-corepack`.
+Node.js 22 and 24 therefore keep Corepack if upstream still installs it.
+Node.js 26 leaves Corepack off unless `--with-corepack` is passed, and this
+build never passes that flag, so it does not download yarn or pnpm.
+`WITHOUT_COREPACK=1` is accepted only when `--without-corepack` exists.
 
 This image does not install Rust. Upstream Node.js 26 disables the TC39
 Temporal JavaScript API when `cargo` or `rustc` is missing. That API is not
@@ -155,10 +159,10 @@ part of these archives. It is unrelated to a Temporal service.
 Verify and unpack a package:
 
 ```sh
-sha256sum -c node-v24.22.3-linux-x64-full.tar.xz.sha256   # macOS: shasum -a 256 -c
-tar -xJf node-v24.22.3-linux-x64-full.tar.xz
-file node-v24.22.3-linux-x64-full/bin/node   # should report statically linked
-ls node-v24.22.3-linux-x64-full/bin/npm node-v24.22.3-linux-x64-full/LICENSE node-v24.22.3-linux-x64-full/NOTICE
+sha256sum -c node-v24.22.3-linux-x64.tar.xz.sha256   # macOS: shasum -a 256 -c
+tar -xJf node-v24.22.3-linux-x64.tar.xz
+file node-v24.22.3-linux-x64/bin/node   # should report statically linked
+ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE node-v24.22.3-linux-x64/NOTICE
 ```
 
 A given version is built only once. To rebuild, delete that output directory.
@@ -241,11 +245,11 @@ release of Node.js 22, 24, and 26, using the same rule as
 `check-and-build.sh` (`vMAJOR.MINOR.PATCH` and a `src` file). Those exact
 versions are pinned for the rest of the run through the existing
 `NODE_VERSION` setting. Choose `22`, `24`, or `26` to build one line first.
-A major with no stable source release yet is skipped. A version whose
-`node-vX.Y.Z` release already has `node-vX.Y.Z-linux-x64-full.tar.xz` is not
-rebuilt. An older unsuffixed `linux-x64.tar.xz` asset does not count. A
-missing `.sha256` sidecar does not by itself cause a rebuild. New `-full`
-assets are appended; existing assets are not overwritten.
+A major with no stable source release yet is skipped. The workflow builds only that canonical full archive. It has no input for a
+node-only package. A release that already has `node-vX.Y.Z-linux-x64.tar.xz`
+together with a `.sha256` and a `.manifest.json` whose sha256 matches is not
+rebuilt. A tar with the same name but no manifest is left in place and the
+run fails until someone removes that asset. Nothing is overwritten.
 
 The build uses `ubuntu-latest` (Linux x64) and this repository's Alpine
 image. The compile job can read the repository and does not receive
@@ -354,14 +358,14 @@ This is an early public draft. Please treat it as such.
 
 **Covered offline (no Node.js compile):** `tests/offline-build-workflow.sh`
 checks version pinning, the private-repository guard, missing-release
-handling, `-full` asset names, Corepack configure arguments, and the shape
+handling, canonical asset names, Corepack configure arguments, and the shape
 of `build-node.yml`.
 
 **Not yet tested:**
 
-- A real run of `.github/workflows/build-node.yml` after the `-full` default (no compile or publish has been measured)
+- A real run of `.github/workflows/build-node.yml` for the canonical full archive (no compile or publish has been measured)
 - A real `docker build` and `docker run` of this image
-- A complete compile to a finished `node` binary, including the default `-full` npm layout and a `-minimal` opt-out
+- A complete compile to a finished `node` binary, including the default npm layout and a `WITH_NPM=0` local tree
 - arm64
 - `OPENSSL_VERSION`
 - A live webhook (`plain`, WeCom, DingTalk, or Feishu)
@@ -390,7 +394,7 @@ follow their own licenses:
   [OpenSSL](https://www.openssl.org/source/license.html) under Apache
   License 2.0. Releases before 3.0 remain under the older OpenSSL/SSLeay
   dual license.
-- The default `-full` archive also ships the [npm CLI](https://github.com/npm/cli/blob/latest/LICENSE)
+- The default archive also ships the [npm CLI](https://github.com/npm/cli/blob/latest/LICENSE)
   bundled with that Node.js release, which is Artistic License 2.0, plus the
   licenses of npm's own dependencies. Those archives include `LICENSE.npm`.
   `WITH_NPM=0` omits npm.
