@@ -23,8 +23,8 @@ Node.js releases and compiles a fully static `node` on a schedule.
   default passes neither Corepack flag. Yarn and pnpm are not downloaded.
   The image does not install Rust, so the TC39 Temporal JavaScript API
   stays disabled.
-- An existing canonical tar without that manifest is not treated as a full
-  package and is not overwritten.
+- A publish retry checks the GitHub archive digest and existing release metadata.
+  It fills in missing metadata for a verified full archive and rejects conflicts.
 
 ### Added
 
@@ -38,10 +38,13 @@ Node.js releases and compiles a fully static `node` on a schedule.
   under artifact tags like `node-v24.22.3` (created with `--latest=false` so
   they do not replace the project's own "Latest" release), plus optional GPG
   detached signatures (`SIGN_KEY_ID`)
-- CI: ShellCheck, Hadolint, and a `docker build` smoke test (no full Node compile)
-- Dormant manual workflow `.github/workflows/build-node.yml`
-  (`workflow_dispatch` only) for public linux-x64 builds of Node.js 22, 24,
-  and 26. Private runs skip. It has not been executed.
+- PR CI runs ShellCheck, Hadolint, offline release tests, and a Docker image smoke test.
+- Linux x64 builds check for new Node.js 22, 24, and 26 releases daily at
+  04:15 UTC and when a change to the build workflow lands on `main`.
+  Same-repository PRs that change the build run a read-only `v26.13.1`
+  regression build. Manual runs can verify a branch or an exact version
+  as an artifact. Only default-branch runs without a version pin can publish.
+- Hosted builds extract the archive and check its Node.js, npm, npx, and static ELF before upload.
 
 ### Notes
 

@@ -178,12 +178,17 @@ Set `PUBLISH_GITHUB_REPO` to `owner/repo` and put a token in `GH_TOKEN` (or
 `GITHUB_TOKEN`). Use a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
 with **Contents: Read and write** on that repository. Never commit the token.
 
-After a successful pack, the job creates a release tagged `node-v<version>`
-(for example `node-v24.22.3`) if it does not already exist, then uploads the
-`.tar.xz`, `.sha256`, and (if signed) `.asc`. An x64 builder and an arm64
-builder append their assets to the same release. Assets that are already
-present are skipped; they are never overwritten (`gh release upload` is
-called without `--clobber`).
+The job creates a Release tagged `node-v<version>` and uploads the archive,
+its SHA-256 sidecar, its full-distribution manifest, and any detached
+signature. An x64 builder and an arm64 builder can append their packages
+to the same Release.
+
+On retry, the publisher compares the checksum and manifest with GitHub's
+SHA-256 digest for the uploaded archive. If an upload stopped before both
+metadata files arrived, it checks the layout of the exact archive identified
+by that digest and supplies the missing files. If the archive lacks a digest,
+has an unexpected layout, or conflicts with existing metadata, the run
+fails and preserves the existing assets.
 
 These tags are deliberately separate from the project's own semver tags such
 as `0.1.0`. Releases are created with `--latest=false` so a Node build does
@@ -221,57 +226,50 @@ gpg --verify node-v24.22.3-linux-x64.tar.xz.asc node-v24.22.3-linux-x64.tar.xz
 Post your public key on the same repository (for example in the README or a
 release) so users can check signatures.
 
-## GitHub-hosted build (manual, dormant)
+## GitHub-hosted builds
 
-`.github/workflows/build-node.yml` is a manual workflow for a future
-**public** repository. It has not been run. There is no measured compile or
-publish to report.
+Once this workflow is on the default branch of a public repository, GitHub
+Actions checks Node.js 22, 24, and 26 every day at 04:15 UTC. For each major,
+it selects the newest stable source release in the Node.js distribution
+index. A push to `main` that changes `.github/workflows/build-node.yml`
+also starts this check, including the merge that introduces the workflow.
+A missing Linux x64 package is built and published under
+`node-vX.Y.Z`. Complete releases are skipped. The daily check follows the
+latest version of each major and does not backfill every historical patch.
 
-The only trigger is `workflow_dispatch`. Push, pull request, and schedule do
-not start it. Making the repository public does not start it either. After
-the repository is public, start it by hand: **Actions → Build static Node.js
-→ Run workflow**.
+Pull requests from a branch of the same public repository compile
+`v26.13.1` for Linux x64 when the PR changes the image, build scripts, or
+hosted build workflow. This run uploads the tested package as an artifact.
+The compile job has read-only repository access and the release job is skipped.
 
-While `repository.private` is true, that manual run skips version lookup,
-compilation, and publishing. The plan job still starts, long enough to write
-the skip into the log. Compile and publish jobs do not start. GitHub's
-documentation says standard GitHub-hosted runners are free for public
-repositories; private repositories draw from the account's Actions minutes.
-This guard is what skips the build. It is not a separate billing switch.
+From **Actions → Build static Node.js → Run workflow**, choose a branch and
+a `major` (one of `22`, `24`, `26`, or `all`).
 
-The `major` input defaults to `all`. The run reads
-<https://nodejs.org/dist/index.json> and selects the newest stable source
-release of Node.js 22, 24, and 26, using the same rule as
-`check-and-build.sh` (`vMAJOR.MINOR.PATCH` and a `src` file). Those exact
-versions are pinned for the rest of the run through the existing
-`NODE_VERSION` setting. Choose `22`, `24`, or `26` to build one line first.
-A major with no stable source release yet is skipped. The workflow builds only that canonical full archive. It has no input for a
-node-only package. A release that already has `node-vX.Y.Z-linux-x64.tar.xz`
-together with a `.sha256` and a `.manifest.json` whose sha256 matches is not
-rebuilt. A tar with the same name but no manifest is left in place and the
-run fails until someone removes that asset. Nothing is overwritten.
+| Run | Result |
+| --- | --- |
+| Default branch, empty `node_version` | Check for missing releases and publish completed packages. |
+| Other branch or tag | Build for verification and upload an Actions artifact. |
+| Any branch, exact `node_version` such as `v26.13.1` | Build that exact version, even if it was already published. Only an Actions artifact is produced. |
 
-The build uses `ubuntu-latest` (Linux x64) and this repository's Alpine
-image. The compile job can read the repository and does not receive
-`GH_TOKEN` or `GITHUB_TOKEN`. Upstream signature and SHA-256 checks, the
-static-link check, and `LICENSE` / `NOTICE` packaging stay in
-`check-and-build.sh`. The release job, with `contents: write`, publishes
-with the per-run `GITHUB_TOKEN`. No personal access token is required, and
-this workflow does not add a signing secret. A `.tar.xz.asc` is uploaded
-only when the build already produced one.
+To repeat the Node 26 regression manually from a checked-out PR branch:
 
-Release tags look like `node-v24.11.1`. They stay separate from project tags
-such as `0.1.0` and are created with `--latest=false`. `gh release upload`
-is called without `--clobber`, so existing assets are left in place,
-including a partial upload from an earlier run. Each compile job times out
-after 300 minutes, under the six-hour limit of GitHub-hosted runners. The
-majors are separate jobs, so they do not share one timeout. The `.tar.xz`
-and `.sha256` move to the publish job as Actions artifacts kept for one day.
-Download the GitHub Release, not the artifact.
+```sh
+gh workflow run build-node.yml --ref "$(git branch --show-current)" \
+  -f major=26 -f node_version=v26.13.1
+```
 
-`tests/offline-build-workflow.sh` checks the planning and publish decisions
-with local fixtures. It does not compile Node.js, contact GitHub, or create
-a release.
+The archive contains the static `node`, bundled npm and npx, and licensing
+files. After compiling in Alpine, the Ubuntu x64 runner verifies the archive
+checksum, extracts the package, runs its `node`, `npm`, and `npx`, and checks
+the ELF binary for a dynamic interpreter and shared libraries. The Actions
+artifact contains the archive, its checksum and manifest, and is retained
+for one day. Published files remain available under the versioned Release.
+
+Each version compiles in a separate job with a 300-minute timeout and
+read-only repository access. Only the release job receives `contents: write`.
+It uses the per-run token and preserves existing assets. A private repository
+skips version lookup, compilation, and publishing. The hosted build produces
+Linux x64 packages. Build locally on an ARM64 host for Linux arm64.
 
 ### Fetching a build
 
@@ -344,45 +342,21 @@ that architecture. QEMU emulation can be tens of times slower.
   needs access to `api.github.com` (and `uploads.github.com` for assets). The
   apk mirror is used only during `docker build`.
 
-## Testing status
+## Testing and published builds
 
-This is an early public draft. Please treat it as such.
+For a given commit, check the following results:
 
-**Covered (in a bubblewrap Alpine rootfs, not a real Docker daemon):**
-
-- `check-and-build.sh --check`
-- GPG verification of `SHASUMS256.txt.asc`
-- `./configure` and the start of compilation
-- Cleanup after a failed build
-- Rejection of a dynamically linked binary
-
-**Covered offline (no Node.js compile):** `tests/offline-build-workflow.sh`
-checks version pinning, the private-repository guard, missing-release
-handling, canonical asset names, Corepack configure arguments, and the shape
-of `build-node.yml`.
-
-**Not yet tested:**
-
-- A real run of `.github/workflows/build-node.yml` for the canonical full archive (no compile or publish has been measured)
-- A real `docker build` and `docker run` of this image
-- A complete compile to a finished `node` binary, including the default npm layout and a `WITHOUT_NPM=1` local tree
-- arm64
-- `OPENSSL_VERSION`
-- A live webhook (`plain`, WeCom, DingTalk, or Feishu)
-- GitHub Release publish (`PUBLISH_GITHUB_REPO`) and `SIGN_KEY_ID` signing
-- Packaging `LICENSE` / `NOTICE` in a tarball from a complete Node compile
-
-CI in this repository runs ShellCheck, Hadolint, and a `docker build` smoke
-test that only checks that the image builds and `--help` runs. It does **not**
-compile Node.js.
+- **CI** runs ShellCheck, Hadolint, and offline tests for build options and release recovery. Its image job builds the Dockerfile and starts the container to run `--help`. [CI runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
+- **Build static Node.js** shows the version selected for each Linux x64 compile. Open its compile job to see the extracted-package smoke test and the resulting Actions artifact. [Build runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
+- **Releases** lists the versioned packages actually published with their checksum and manifest. [Release assets](https://github.com/zackzergzeng/node-static-build-service/releases)
 
 ## License
 
 The scripts, Dockerfile, and documentation in this repository are licensed
 under the MIT License. See [LICENSE](LICENSE).
 
-This project does **not** distribute Node.js, OpenSSL, npm, or Alpine
-packages. If *you* redistribute artifacts that this tool produces, you must
+The source tree contains the build service. Its release archives include
+Node.js and npm with their upstream license notices. If *you* redistribute artifacts that this tool produces, you must
 follow their own licenses:
 
 - A static `node` binary is a Node.js build. Node.js itself is MIT, but the

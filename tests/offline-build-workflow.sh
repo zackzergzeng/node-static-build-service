@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline checks for the dormant public Node build workflow.
+# Offline checks for the public Node build workflow.
 # Does not compile Node.js, start GitHub Actions, or publish a release.
 set -euo pipefail
 
@@ -100,6 +100,7 @@ pack_asset() {
   printf 'npm license\n' > "${root}/LICENSE.npm"
   printf '%s\n' "${payload}" > "${root}/NOTICE"
   printf 'node\n' > "${root}/bin/node"
+  chmod 755 "${root}/bin/node" "${root}/lib/node_modules/npm/bin/"*-cli.js
   ln -s ../lib/node_modules/npm/bin/npm-cli.js "${root}/bin/npm"
   ln -s ../lib/node_modules/npm/bin/npx-cli.js "${root}/bin/npx"
   tar -C "${tree}" -cJf "${dir}/${name}.tar.xz" "${name}"
@@ -121,6 +122,9 @@ attest_full() {
   local tar="node-${version}-linux-x64.tar.xz"
   local sha="${tar}.sha256"
   local man="node-${version}-linux-x64.tar.xz.manifest.json"
+  write_release "$rel" "$version" 200 "$(jq -n --arg tar "$tar" --arg sum "sha256:$sum" \
+    '{assets:[{name:$tar,state:"uploaded",digest:$sum},{name:($tar+".sha256"),state:"uploaded"},
+              {name:($tar+".manifest.json"),state:"uploaded"}]}')"
   mkdir -p "${rel}/files"
   printf '%s  %s\n' "${sum}" "${tar}" > "${rel}/files/${sha}"
   jq -n --arg archive "${tar}" --arg sha256 "${sum}" \
@@ -159,10 +163,6 @@ test_verified_full_release_skips() {
   local sum="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   mkdir -p "$rel"
   attest_full "$rel" v24.11.1 "$sum"
-  write_release "$rel" v24.11.1 200 '{"assets":[
-    {"name":"node-v24.11.1-linux-x64.tar.xz"},
-    {"name":"node-v24.11.1-linux-x64.tar.xz.sha256"},
-    {"name":"node-v24.11.1-linux-x64.tar.xz.manifest.json"}]}'
   export RELEASE_FIXTURE_DIR="$rel"
   run_plan --majors 24 --index "$index" >"$out" 2>"$err"
   [[ ! -s "$out" ]]
@@ -352,12 +352,8 @@ test_publish_skips_existing_assets() {
   begin_case
   local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
   mkdir -p "$rel" "$assets"
-  write_release "$rel" v24.11.1 200 '{"assets":[
-    {"name":"node-v24.11.1-linux-x64.tar.xz"},
-    {"name":"node-v24.11.1-linux-x64.tar.xz.sha256"},
-    {"name":"node-v24.11.1-linux-x64.tar.xz.manifest.json"}
-  ]}'
   pack_asset "$assets" v24.11.1 "static-node"
+  attest_full "$rel" v24.11.1 "$(awk '{print $1}' "$assets/node-v24.11.1-linux-x64.tar.xz.sha256")"
   export RELEASE_FIXTURE_DIR="$rel"
   bash "$script" publish \
     --repo example/node-static-build-service \
@@ -542,14 +538,13 @@ if "--clobber" in text:
     raise SystemExit("workflow contains --clobber")
 if "secrets." in text:
     raise SystemExit("workflow references a stored secret")
-for line in text.splitlines():
-    stripped = line.strip()
-    if stripped.startswith(("push:", "pull_request:", "schedule:")):
-        raise SystemExit(f"forbidden trigger line: {stripped}")
-
 on = doc["on"]
-if list(on) != ["workflow_dispatch"]:
+if set(on) != {"workflow_dispatch", "schedule", "push", "pull_request"}:
     raise SystemExit(f"triggers are {list(on)}")
+if on["push"] != {"branches": ["main"], "paths": [".github/workflows/build-node.yml"]}:
+    raise SystemExit("push release checks should run only when main receives the workflow")
+if on["schedule"] != [{"cron": "15 4 * * *"}]:
+    raise SystemExit(f"unexpected schedule: {on['schedule']}")
 major = on["workflow_dispatch"]["inputs"]["major"]
 if major["default"] != "all":
     raise SystemExit("major default is not all")
@@ -564,6 +559,13 @@ if "github.repository" not in doc["concurrency"]["group"]:
     raise SystemExit("concurrency group is not per repository")
 
 jobs = doc["jobs"]
+if "github.event.pull_request.head.repo.full_name == github.repository" not in jobs["plan"]["if"]:
+    raise SystemExit("the PR verification job must only run for same-repository changes")
+if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
+    raise SystemExit("PR verification may not publish")
+resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
+if "'v26.13.1'" not in resolve["env"]["NODE_VERSION"]:
+    raise SystemExit("PR regression build must use the original failing Node version")
 if list(jobs) != ["plan", "compile", "release"]:
     raise SystemExit(f"jobs are {list(jobs)}")
 
@@ -591,6 +593,10 @@ if "github.event.repository.private == false" not in jobs["compile"]["if"]:
     raise SystemExit("compile is missing the public guard")
 if "github.event.repository.private == false" not in jobs["release"]["if"]:
     raise SystemExit("release is missing the public guard")
+if "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)" not in jobs["release"]["if"]:
+    raise SystemExit("release is missing the default branch guard")
+if "!inputs.node_version" not in jobs["release"]["if"]:
+    raise SystemExit("pinned regression builds may publish")
 
 for job in jobs.values():
     for step in job["steps"]:
@@ -768,7 +774,7 @@ ok "a missing local tarball does not create a release" test_publish_missing_tarb
 ok "publish refuses a private repository" test_publish_private_refuses
 ok "publish without a token does not call GitHub" test_publish_live_without_token_does_not_call_github
 ok "a failed release lookup does not create a release" test_publish_lookup_failure_does_not_create
-ok "workflow file is manual, public-gated, and split by permission" test_workflow_shape
+ok "scheduled and manual builds publish only on the public default branch" test_workflow_shape
 ok "check-and-build.sh still accepts a pinned NODE_VERSION" test_node_version_pin_still_exists
 ok "an existing canonical tar without a manifest is not overwritten" test_old_asset_requires_manual_migration
 ok "configure exclusions are explicit and Node 26 rejects WITHOUT_COREPACK" test_configure_args_follow_upstream_help
