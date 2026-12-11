@@ -138,9 +138,11 @@ export FAIL_UPLOAD="$archive.manifest.json"
 must_fail publish
 unset FAIL_UPLOAD
 [[ -s "$files/$archive.sha256" && ! -e "$files/$archive.manifest.json" ]]
-[[ "$(publish)" == uploaded && "$(publish)" == present ]]
+[[ "$(publish)" == uploaded ]]
+[[ "$(publish)" == present ]]
 printf 'signature A\n' > "$local_dir/$archive.asc"
-[[ "$(publish)" == uploaded && "$(publish)" == present ]]
+[[ "$(publish)" == uploaded ]]
+[[ "$(publish)" == present ]]
 printf 'signature B\n' > "$local_dir/$archive.asc"
 must_fail publish
 [[ "$(cat "$files/$archive.asc")" == "signature A" ]]

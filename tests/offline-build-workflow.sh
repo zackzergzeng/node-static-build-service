@@ -553,8 +553,8 @@ if major["options"] != ["all", "22", "24", "26"]:
 
 if doc["permissions"] != {}:
     raise SystemExit(f"workflow permissions are {doc['permissions']}")
-if str(doc["concurrency"]["cancel-in-progress"]).lower() != "false":
-    raise SystemExit("concurrency cancels in progress")
+if doc["concurrency"]["cancel-in-progress"] != "${{ github.event_name == 'pull_request' }}":
+    raise SystemExit("only superseded PR verification runs may be canceled")
 if "github.repository" not in doc["concurrency"]["group"]:
     raise SystemExit("concurrency group is not per repository")
 

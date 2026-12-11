@@ -447,10 +447,13 @@ verify_static() {
     PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/npx" --version >/dev/null ||
       die "npx --version failed"
   fi
-  if readelf -l "${node_bin}" | grep -q 'Requesting program interpreter'; then
+  local program_headers dynamic_section
+  program_headers="$(readelf -lW "${node_bin}")"
+  dynamic_section="$(readelf -dW "${node_bin}")"
+  if grep -qw INTERP <<< "${program_headers}"; then
     die "binary contains a dynamic program interpreter"
   fi
-  if readelf -d "${node_bin}" | grep -q '(NEEDED)'; then
+  if grep -q '(NEEDED)' <<< "${dynamic_section}"; then
     die "binary contains a dynamic library dependency"
   fi
   file "${node_bin}"
