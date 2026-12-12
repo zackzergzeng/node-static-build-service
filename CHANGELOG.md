@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- New runtime packages carry the upstream Node.js README and the changelog
+  for the selected major. Previously published archives remain unchanged.
+- Build checks verify the documentation, npm and npx launchers and versions,
+  and the Corepack launcher when the build enables it.
 - Hosted Linux x64 releases get detached OpenPGP signatures, public keys
   and GitHub attestations of the signatures. A maintainer can sign a
   previously verified archive by version and SHA-256 without rebuilding.

@@ -93,23 +93,36 @@ docker rm -f node-static-build && docker rmi node-static-build-service
 output/node-v24.22.3-linux-x64/bin/node
 output/node-v24.22.3-linux-x64/bin/npm      # 指向随包的 npm
 output/node-v24.22.3-linux-x64/bin/npx
+output/node-v24.22.3-linux-x64/bin/corepack  # 仅当上游默认安装时
 output/node-v24.22.3-linux-x64/lib/node_modules/npm/
+output/node-v24.22.3-linux-x64/lib/node_modules/corepack/
+output/node-v24.22.3-linux-x64/README.md
+output/node-v24.22.3-linux-x64/CHANGELOG.md
 output/node-v24.22.3-linux-x64/LICENSE
 output/node-v24.22.3-linux-x64/LICENSE.npm
 output/node-v24.22.3-linux-x64/NOTICE
 output/node-v24.22.3-linux-x64.tar.xz
 output/node-v24.22.3-linux-x64.tar.xz.sha256
+output/node-v24.22.3-linux-x64.tar.xz.manifest.json
 output/node-v24.22.3-linux-x64.tar.xz.asc   # 仅在设置了 SIGN_KEY_ID 时生成
 logs/check-and-build.log
 logs/build-node-v24.22.3-linux-x64.log
 work/
 ```
 
-默认包名就是 `node-vX.Y.Z-linux-x64.tar.xz`（arm 为 `linux-arm64`），内容是
-静态 `node` 加上这份 Node 自带的 npm 和 npx。`WITHOUT_NPM=1` 或
-`WITHOUT_COREPACK=1` 会写成同名的 `-local` 目录，只留在本机，不会当作
-规范 Release 资产上传。旧的本地目录如果叫这个规范名、但里面没有 npm、npx
-和许可证文件，会被拒绝。删掉那个目录再编。不会拿它冒充完整包。
+默认包名为 `node-vX.Y.Z-linux-x64.tar.xz`（ARM64 为 `linux-arm64`）。
+manifest 中的 `distribution=full` 表示完整的静态运行时，包含这份 Node.js
+自带的 npm 和 npx。包中省略了 `include/` 下的开发头文件，以及 `share/` 下的
+调试脚本和手册。
+
+新构建的包会从已校验的 Node.js 源码包中复制 `README.md` 和 `CHANGELOG.md`。
+更新日志沿用官方规则，按实际编译的主版本选择
+`doc/changelogs/CHANGELOG_V<主版本>.md`，仅当该文件不存在时才使用源码根目录的
+`CHANGELOG.md`。早期发布的包和本地缓存可以继续使用，无需为这两份文档重建。
+
+设置 `WITHOUT_NPM=1` 或 `WITHOUT_COREPACK=1` 后，目录和包名会加上
+`-local` 后缀，产物仅保存在本机。若旧缓存使用默认包名却缺少 npm、npx
+或许可证文件，脚本会拒绝复用。请移除对应的缓存目录再编译。
 
 `bin/npm` 和 `bin/npx` 是 JavaScript 脚本的符号链接，shebang 为
 `#!/usr/bin/env node`，不是静态 ELF。把这个 `bin` 目录放在 `PATH` 最前面，

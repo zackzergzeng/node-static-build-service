@@ -85,12 +85,8 @@ write_release() {
   printf '%s\n' "$body" > "${dir}/node-${version}.json"
 }
 
-pack_asset() {
-  local dir="$1" version="$2" payload="$3"
-  local name="node-${version}-linux-x64"
-  local tree="${dir}/tree-${version}"
-  local root="${tree}/${name}"
-  rm -rf "${tree}"
+write_package_tree() {
+  local root="$1" payload="$2"
   mkdir -p "${root}/bin" "${root}/lib/node_modules/npm/bin"
   printf '#!/usr/bin/env node\n' > "${root}/lib/node_modules/npm/bin/npm-cli.js"
   printf '#!/usr/bin/env node\n' > "${root}/lib/node_modules/npm/bin/npx-cli.js"
@@ -103,6 +99,15 @@ pack_asset() {
   chmod 755 "${root}/bin/node" "${root}/lib/node_modules/npm/bin/"*-cli.js
   ln -s ../lib/node_modules/npm/bin/npm-cli.js "${root}/bin/npm"
   ln -s ../lib/node_modules/npm/bin/npx-cli.js "${root}/bin/npx"
+}
+
+pack_asset() {
+  local dir="$1" version="$2" payload="$3"
+  local name="node-${version}-linux-x64"
+  local tree="${dir}/tree-${version}"
+  rm -rf "${tree}"
+  # Exercise recovery for the original full archives, before the two docs.
+  write_package_tree "${tree}/${name}" "$payload"
   tar -C "${tree}" -cJf "${dir}/${name}.tar.xz" "${name}"
   (
     cd "${dir}"
@@ -728,29 +733,23 @@ test_configure_args_follow_upstream_help() {
 
 test_package_layout_smoke() {
   begin_case
-  local pkg="${case_dir}/pkg" err="${case_dir}/err" status=0
-  mkdir -p "${pkg}/bin" "${pkg}/lib/node_modules/npm/bin"
-  printf '#!/usr/bin/env node\n' > "${pkg}/lib/node_modules/npm/bin/npm-cli.js"
-  printf '#!/usr/bin/env node\n' > "${pkg}/lib/node_modules/npm/bin/npx-cli.js"
-  printf '{}\n' > "${pkg}/lib/node_modules/npm/package.json"
-  printf 'npm license\n' > "${pkg}/lib/node_modules/npm/LICENSE"
-  printf 'node license\n' > "${pkg}/LICENSE"
-  printf 'npm license\n' > "${pkg}/LICENSE.npm"
-  printf 'notice\n' > "${pkg}/NOTICE"
-  printf '#!/bin/sh\n' > "${pkg}/bin/node"
-  chmod 755 "${pkg}/bin/node"
-  ln -s ../lib/node_modules/npm/bin/npm-cli.js "${pkg}/bin/npm"
-  ln -s ../lib/node_modules/npm/bin/npx-cli.js "${pkg}/bin/npx"
-  DATA_DIR="${case_dir}/data" WITHOUT_NPM=0 \
-    bash "${root}/check-and-build.sh" --check-package-layout "${pkg}" \
-    >"${case_dir}/out" 2>"$err"
-  rm -f "${pkg}/LICENSE.npm"
-  DATA_DIR="${case_dir}/data" WITHOUT_NPM=0 \
-    bash "${root}/check-and-build.sh" --check-package-layout "${pkg}" \
-    >"${case_dir}/out" 2>"$err" || status=$?
-  [[ "$status" -ne 0 ]]
-  grep -qF "missing LICENSE.npm" "$err" "${case_dir}/out"
-  grep -qF "will not be reused" "$err" "${case_dir}/out"
+  local pkg="${case_dir}/pkg" out="${case_dir}/out" file
+  local -a check=(bash "${root}/check-and-build.sh" --check-package-layout "$pkg")
+  export DATA_DIR="${case_dir}/data" WITHOUT_NPM=0
+  write_package_tree "$pkg" notice
+  printf 'upstream README\n' > "$pkg/README.md"
+  printf 'upstream changelog\n' > "$pkg/CHANGELOG.md"
+  "${check[@]}" > "$out" 2>&1
+  for file in README.md CHANGELOG.md LICENSE.npm; do
+    mv "$pkg/$file" "$pkg/saved"
+    if "${check[@]}" > "$out" 2>&1; then return 1; fi
+    grep -Fq "$file" "$out"
+    mv "$pkg/saved" "$pkg/$file"
+  done
+  chmod a-x "$pkg/lib/node_modules/npm/bin/npx-cli.js"
+  if "${check[@]}" > "$out" 2>&1; then return 1; fi
+  grep -Fq "non-executable CLI" "$out"
+  no_network
   finish_case
 }
 
@@ -799,7 +798,7 @@ ok "scheduled and manual builds publish only on the public default branch" test_
 ok "check-and-build.sh still accepts a pinned NODE_VERSION" test_node_version_pin_still_exists
 ok "an existing canonical tar without a manifest is not overwritten" test_old_asset_requires_manual_migration
 ok "configure exclusions are explicit and Node 26 rejects WITHOUT_COREPACK" test_configure_args_follow_upstream_help
-ok "packaged npm layout resolves this bin/node and rejects a missing license" test_package_layout_smoke
+ok "fresh archives require upstream docs, licenses and executable package managers" test_package_layout_smoke
 ok "a full archive without the npm tree is not published" test_incomplete_full_archive_is_not_published
 
 if [[ "$fail" -ne 0 ]]; then

@@ -7,8 +7,8 @@
 #
 # Steps for a build: GPG-verify SHASUMS256.txt, download and SHA256-check the
 # source, extract it fresh, optionally swap in OPENSSL_VERSION, configure,
-# make install into a staging directory, verify version and static linkage,
-# retain bin/ and the bundled package managers under lib/, add LICENSE and NOTICE,
+# make install into a staging directory, retain the runtime and package managers,
+# add upstream documentation and notices, verify layout and static linkage,
 # rename into place, pack, optionally sign and publish to a GitHub Release.
 #
 #   check-and-build.sh            check, and build when a release is missing
@@ -300,7 +300,8 @@ default_jobs() {
 # --- Build steps --------------------------------------------------------------
 # These use the globals set before the build: version, archive, ossl,
 # source_dir, staging, build_log, JOBS, WITHOUT_NPM, OPENSSL_VERSION and
-# OPENSSL_CONFIG_ARCH. verify_static sets runtime_openssl and npm_version.
+# OPENSSL_CONFIG_ARCH. prepare_source selects node_changelog.
+# verify_static sets runtime_openssl and npm_version.
 
 # The image provides every tool; fail early with a clear message if not.
 check_build_tools() {
@@ -319,10 +320,18 @@ check_build_tools() {
 
 # Extract a fresh source tree; the archive was SHA256-checked after download.
 prepare_source() {
+  local major="${version#v}" file
   log "[1/5] extracting a fresh node-${version} source tree"
   rm -rf "${source_dir}"
   tar --no-same-owner -xzf "${archive}" -C "${WORK_DIR}" || die "failed to extract ${archive}"
   [[ -d "${source_dir}" ]] || die "node archive did not create ${source_dir}"
+
+  # Match Node's binary tarball rule. A pinned version can override NODE_MAJOR.
+  node_changelog="${source_dir}/doc/changelogs/CHANGELOG_V${major%%.*}.md"
+  [[ -f "${node_changelog}" ]] || node_changelog="${source_dir}/CHANGELOG.md"
+  for file in "${source_dir}/README.md" "${node_changelog}" "${source_dir}/LICENSE"; do
+    [[ -f "${file}" && -s "${file}" ]] || die "missing or empty source file: ${file}"
+  done
 }
 
 replace_openssl() {
@@ -382,11 +391,7 @@ compile_node() {
 # npm and npx are symlinks into the bundled npm tree. Their scripts use
 # #!/usr/bin/env node, so the packaged bin directory has to be first on PATH.
 require_npm_layout() {
-  local root="$1" launcher target shebang resolved
-  [[ -f "${root}/lib/node_modules/npm/bin/npm-cli.js" ]] ||
-    die "npm CLI not found: ${root}/lib/node_modules/npm/bin/npm-cli.js"
-  [[ -f "${root}/lib/node_modules/npm/bin/npx-cli.js" ]] ||
-    die "npx CLI not found: ${root}/lib/node_modules/npm/bin/npx-cli.js"
+  local root="$1" launcher target cli shebang resolved
   [[ -f "${root}/lib/node_modules/npm/package.json" ]] ||
     die "npm package.json not found"
   [[ -f "${root}/lib/node_modules/npm/LICENSE" ]] ||
@@ -396,11 +401,11 @@ require_npm_layout() {
     target="$(readlink "${root}/bin/${launcher}")"
     [[ "${target}" == "../lib/node_modules/npm/bin/${launcher}-cli.js" ]] ||
       die "bin/${launcher} points at ${target}"
-  done
-  for launcher in npm-cli.js npx-cli.js; do
-    shebang="$(head -n 1 "${root}/lib/node_modules/npm/bin/${launcher}")"
+    cli="${root}/lib/node_modules/npm/bin/${launcher}-cli.js"
+    [[ -f "${cli}" && -x "${cli}" ]] || die "missing or non-executable CLI: ${cli}"
+    shebang="$(head -n 1 "${cli}")"
     [[ "${shebang}" == "#!/usr/bin/env node" ]] ||
-      die "${launcher} shebang is '${shebang}', expected #!/usr/bin/env node"
+      die "${cli} shebang is '${shebang}', expected #!/usr/bin/env node"
   done
   resolved="$(PATH="${root}/bin:/usr/bin:/bin" command -v node)" ||
     die "packaged node is not executable"
@@ -409,13 +414,22 @@ require_npm_layout() {
 }
 
 assert_package_complete() {
-  local root="$1"
+  local root="$1" file
   [[ -x "${root}/bin/node" ]] ||
     die "incomplete package at ${root}: missing bin/node. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
   [[ -s "${root}/LICENSE" && -s "${root}/NOTICE" ]] ||
     die "incomplete package at ${root}: missing LICENSE or NOTICE. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
-  if [[ -L "${root}/bin/corepack" && ! -x "${root}/bin/corepack" ]]; then
-    die "incomplete package at ${root}: broken bin/corepack launcher"
+  # Older caches predate the two upstream docs. New builds and extracted
+  # workflow artifacts must always contain both.
+  if [[ "${2:-}" != cached || -e "${root}/README.md" || -e "${root}/CHANGELOG.md" ]]; then
+    for file in README.md CHANGELOG.md; do
+      [[ -f "${root}/${file}" && -s "${root}/${file}" && ! -L "${root}/${file}" ]] ||
+        die "incomplete package at ${root}: missing or invalid ${file}"
+    done
+  fi
+  if [[ -d "${root}/lib/node_modules/corepack" || -L "${root}/bin/corepack" || -e "${root}/bin/corepack" ]]; then
+    [[ -x "${root}/bin/corepack" && "$(readlink "${root}/bin/corepack")" == ../lib/node_modules/corepack/dist/corepack.js ]] ||
+      die "incomplete package at ${root}: missing or broken bin/corepack launcher"
   fi
   if [[ "${WITHOUT_NPM}" == "0" ]]; then
     require_npm_layout "${root}"
@@ -426,26 +440,30 @@ assert_package_complete() {
 
 verify_static() {
   log "[5/5] verifying versions and static linkage"
-  local node_bin="${staging}/bin/node" expected_npm
-  [[ -x "${node_bin}" ]] || die "build finished without ${node_bin}"
-  [[ "$("${node_bin}" --version)" == "${version}" ]] ||
-    die "unexpected Node.js version: $("${node_bin}" --version), expected ${version}"
+  local node_bin="${staging}/bin/node" expected_npm corepack cli actual
+  actual="$("${node_bin}" --version)" || die "node --version failed"
+  [[ "${actual}" == "${version}" ]] ||
+    die "unexpected Node.js version: ${actual}, expected ${version}"
   runtime_openssl="$("${node_bin}" -p 'process.versions.openssl')"
   if [[ -n "${OPENSSL_VERSION}" ]]; then
     [[ "${runtime_openssl}" == "${OPENSSL_VERSION}" ]] ||
       die "unexpected runtime OpenSSL ${runtime_openssl}, expected ${OPENSSL_VERSION}"
   fi
+  corepack="$("${node_bin}" -p 'process.config.variables.node_install_corepack')"
+  if [[ "${corepack}" == true && ! -x "${staging}/bin/corepack" ]]; then
+    die "configured to install Corepack but bin/corepack is missing"
+  fi
   if [[ "${WITHOUT_NPM}" == "0" ]]; then
-    require_npm_layout "${staging}"
-    expected_npm="$("${node_bin}" -p "require('${source_dir}/deps/npm/package.json').version")"
+    expected_npm="$(jq -er .version "${source_dir}/deps/npm/package.json")"
     # npm and npx start with #!/usr/bin/env node. This PATH puts the packaged
     # node first, ahead of any node installed on the host.
-    npm_version="$(PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/npm" --version)" ||
-      die "npm --version failed"
-    [[ "${npm_version}" == "${expected_npm}" ]] ||
-      die "unexpected npm version: ${npm_version}, expected ${expected_npm}"
-    PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/npx" --version >/dev/null ||
-      die "npx --version failed"
+    for cli in npm npx; do
+      actual="$(PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/${cli}" --version)" ||
+        die "${cli} --version failed"
+      [[ "${actual}" == "${expected_npm}" ]] ||
+        die "unexpected ${cli} version: ${actual}, expected ${expected_npm}"
+    done
+    npm_version="${expected_npm}"
   fi
   local program_headers dynamic_section
   program_headers="$(readelf -lW "${node_bin}")"
@@ -520,10 +538,11 @@ pack_output() {
   log "packed: ${package} ($(cut -d' ' -f1 "${package}.sha256"))"
 }
 
-# Include redistribution notices before making a fresh tree available for reuse.
+# Use the verified Node source tree, including for local builds without npm.
 add_distribution_files() {
   local dest="$1"
-  cp "${source_dir}/LICENSE" "${dest}/LICENSE"
+  cp "${source_dir}/LICENSE" "${source_dir}/README.md" "${dest}/"
+  cp "${node_changelog}" "${dest}/CHANGELOG.md"
   if [[ "${WITHOUT_NPM}" == "0" ]]; then
     cp "${dest}/lib/node_modules/npm/LICENSE" "${dest}/LICENSE.npm"
   fi
@@ -729,7 +748,7 @@ fi
 
 if cache_matches_options; then
   log "already built: ${final_dir}/bin/node"
-  assert_package_complete "${final_dir}"
+  assert_package_complete "${final_dir}" cached
   if [[ ! -s "${package}" || ! -s "${package}.sha256" ||
         ( "${distribution_scope}" == canonical && ! -s "${package}.manifest.json" ) ]]; then
     pack_output
@@ -814,12 +833,12 @@ npm_version=""
 prepare_source
 replace_openssl
 compile_node
-verify_static
 prune_output
 cd "${WORK_DIR}"
 
 add_distribution_files "${staging}"
 assert_package_complete "${staging}"
+verify_static
 if [[ "${distribution_scope}" == local ]]; then
   printf '%s\n' "${local_options}" > "${staging}/.build-options"
 fi

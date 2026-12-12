@@ -16,7 +16,8 @@ depend on the host libc.
 
 1. Read `https://nodejs.org/dist/index.json` and pick the newest stable
    release of `NODE_MAJOR` (default `24`).
-2. If `/data/output/node-<version>-linux-<arch>/bin/node` already exists, stop.
+2. Reuse a matching local build after checking its layout. Repack missing
+   artifacts and retry signing or publishing when configured.
 3. Otherwise download `SHASUMS256.txt.asc`, GPG-verify it with the official
    Node.js release keyring ([nodejs/release-keys](https://github.com/nodejs/release-keys)
    `pubring.kbx`, cached under `/data/work/keyring/` for 7 days), then download
@@ -26,8 +27,8 @@ depend on the host libc.
    that Node.js version's own default unless `WITHOUT_COREPACK=1`. `make install` goes into a staging
    directory. The script checks the version and confirms with `readelf` that
    `bin/node` has no dynamic interpreter and no `NEEDED` entries. The default
-   package keeps `bin/` and `lib/` so the bundled npm and npx are usable,
-   plus the Node.js `LICENSE`, npm's `LICENSE.npm`, and a `NOTICE` file.
+   package keeps `bin/` and `lib/` for the bundled package managers, plus
+   upstream documentation, licenses and the community build notice.
 5. Atomically rename the staging directory into place, pack a `.tar.xz` and a
    `.sha256` sidecar. If `SIGN_KEY_ID` is set, also write a detached
    `*.tar.xz.asc`. If `PUBLISH_GITHUB_REPO` is set, create (if needed) a
@@ -119,12 +120,17 @@ Under the host directory mounted at `/data` (for example `./data` or
 output/node-v24.22.3-linux-x64/bin/node
 output/node-v24.22.3-linux-x64/bin/npm      # symlink into the bundled npm
 output/node-v24.22.3-linux-x64/bin/npx
+output/node-v24.22.3-linux-x64/bin/corepack  # when installed by Node.js
 output/node-v24.22.3-linux-x64/lib/node_modules/npm/
+output/node-v24.22.3-linux-x64/lib/node_modules/corepack/
+output/node-v24.22.3-linux-x64/README.md
+output/node-v24.22.3-linux-x64/CHANGELOG.md
 output/node-v24.22.3-linux-x64/LICENSE
 output/node-v24.22.3-linux-x64/LICENSE.npm
 output/node-v24.22.3-linux-x64/NOTICE
 output/node-v24.22.3-linux-x64.tar.xz
 output/node-v24.22.3-linux-x64.tar.xz.sha256
+output/node-v24.22.3-linux-x64.tar.xz.manifest.json
 output/node-v24.22.3-linux-x64.tar.xz.asc   # only when SIGN_KEY_ID is set
 logs/check-and-build.log
 logs/build-node-v24.22.3-linux-x64.log
@@ -132,10 +138,20 @@ work/                                 # keyring cache and in-flight downloads
 ```
 
 The canonical name is `node-vX.Y.Z-linux-x64.tar.xz` (or `linux-arm64`).
-`WITHOUT_NPM=1` or `WITHOUT_COREPACK=1` writes `node-vX.Y.Z-linux-x64-local`
-instead, and that file is not uploaded as the canonical release asset.
-An old local directory with the canonical name but without npm, npx, and
-the license files is rejected. Remove it and rebuild. It is not reused.
+The manifest's `distribution=full` describes the static runtime with npm
+and npx. The package omits development headers (`include/`), debugger helpers
+and manual pages (`share/`).
+
+New builds include Node.js's `README.md` and `CHANGELOG.md` from the verified
+source archive. As in Node.js's binary releases, the changelog comes from
+`doc/changelogs/CHANGELOG_V<major>.md` for the selected version, falling back
+to the source root's `CHANGELOG.md` only when the major's file is absent.
+Existing releases and caches without these two documents remain valid.
+
+Setting `WITHOUT_NPM=1` or `WITHOUT_COREPACK=1` adds a `-local` suffix to the
+directory and archive names and keeps the artifacts on the build host.
+If an older cache uses the canonical name but lacks npm, npx or a required
+license, remove that directory and rebuild.
 
 `bin/npm` and `bin/npx` are symlinks to JavaScript scripts whose shebang is
 `#!/usr/bin/env node`. They are not statically linked ELF programs. Put this
