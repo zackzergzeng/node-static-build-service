@@ -10,8 +10,9 @@ reporting:
 
 ## What this project does and does not do
 
-This repository ships build *scripts* and a Dockerfile. It does not ship
-Node.js binaries, OpenSSL sources, or webhook endpoints.
+The source tree contains build scripts and a Dockerfile. GitHub Releases
+also distributes unofficial Linux x64 builds. See the
+[download verification instructions](README.md#verifying-a-download).
 
 ## Recommendations
 
@@ -37,7 +38,31 @@ Node.js binaries, OpenSSL sources, or webhook endpoints.
   `LICENSE.npm`. npm and npx are JavaScript scripts; they are not static
   ELF programs, and this `node` still cannot load native addons. See the
   License section in the README.
-- `.github/workflows/build-node.yml` publishes with the per-run
-  `GITHUB_TOKEN` from the release job only (`contents: write`). The compile
-  container is not given that token. Do not add a personal access token or a
-  signing secret to make the workflow run.
+- The publishing and signing jobs use separate per-job `GITHUB_TOKEN` values
+  with `contents: write`. Only signing receives `id-token: write` and
+  `attestations: write`. The compile container receives none of these credentials.
+  Do not add a personal access token or a signing secret to the hosted build.
+- The signing workflow checks the expected archive hash from the tested
+  artifact or an explicit maintainer approval. It never extracts or runs a
+  downloaded release. It generates a fresh signing key in a temporary GnuPG
+  home and removes that home before requesting the GitHub attestation.
+  Each attestation authenticates one named OpenPGP signature, including
+  its embedded key. It does not certify the source or reproduce the build.
+- Protect write access to `main` and manual workflow dispatch. Anyone who can
+  change the trusted workflow or approve a different archive digest can
+  affect which packages receive a signature. Treat an absent signature,
+  missing proof or unexpected signer identity as a verification failure.
+
+## First release fingerprints
+
+The [first build](https://github.com/zackzergzeng/node-static-build-service/actions/runs/48929055392)
+was signed after publication. The archived workflow outputs and the nine
+original release assets were compared byte for byte before signing.
+These fingerprints identify only the listed Linux x64 builds. Each link
+opens the corresponding GitHub attestation.
+
+| Node.js | OpenPGP fingerprint |
+| --- | --- |
+| [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/attestations/80198559) | `11B5A782DFD11D22C0E0864271E98533D6B54AB7` |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/attestations/80198702) | `B37F147CE417E611652EFB831B5F9052D0E4DD6D` |
+| [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/attestations/80198719) | `A776052DFBF8E4C9BFD2B5002753713A385256E6` |

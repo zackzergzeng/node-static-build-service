@@ -189,7 +189,6 @@ jobs:
           tar_path="${data}/output/node-${NODE_VERSION}-linux-x64.tar.xz"
           sha_path="${tar_path}.sha256"
           manifest_path="${tar_path}.manifest.json"
-          asc_path="${tar_path}.asc"
           if [[ ! -s "$tar_path" || ! -s "$sha_path" || ! -s "$manifest_path" ]]; then
             echo "compile did not produce the tar.xz, sha256, and full-distribution manifest" >&2
             exit 1
@@ -198,9 +197,6 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage"
           cp "$tar_path" "$sha_path" "$manifest_path" "$stage/"
-          if [[ -s "$asc_path" ]]; then
-            cp "$asc_path" "$stage/"
-          fi
           echo "stage=${stage}" >> "$GITHUB_OUTPUT"
 
       - name: Smoke test the extracted release archive
@@ -248,6 +244,8 @@ jobs:
   release:
     name: Publish releases
     needs: [plan, compile]
+    outputs:
+      archives: ${{ steps.publish.outputs.archives }}
     if: >-
       !cancelled() &&
       github.event_name != 'pull_request' &&
@@ -275,26 +273,53 @@ jobs:
           merge-multiple: false
 
       - name: Publish missing assets
+        id: publish
         env:
           REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
           GITHUB_TOKEN: ${{ github.token }}
+          PLANNED: ${{ needs.plan.outputs.versions }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          found=0
+          archives='[]'
           for dir in dist/node-v*-linux-x64; do
-            found=1
             base="$(basename "$dir")"
             if [[ ! "$base" =~ ^node-(v(22|24|26)\.[0-9]+\.[0-9]+)-linux-x64$ ]]; then
               echo "unexpected artifact directory: ${base}" >&2
               exit 1
             fi
+            version="${BASH_REMATCH[1]}"
+            jq -e --arg v "$version" 'index($v) != null' <<< "$PLANNED" >/dev/null
+            # Only the signing workflow may attach a signature to a hosted build.
+            [[ ! -e "$dir/$base.tar.xz.asc" ]]
+            hash="$(sha256sum < "$dir/$base.tar.xz" | cut -d' ' -f1)"
             bash .github/scripts/node-release.sh publish \
-              --version "${BASH_REMATCH[1]}" \
+              --version "$version" \
               --repo "$GITHUB_REPOSITORY" \
               --assets-dir "$dir"
+            archives="$(jq -c --arg v "$version" --arg h "$hash" '. + [{version:$v, sha256:$h}]' <<< "$archives")"
           done
-          if [[ "$found" -eq 0 ]]; then
+          if [[ "$archives" == '[]' ]]; then
             echo "no linux-x64 artifacts to publish" >&2
             exit 1
           fi
+          echo "archives=$archives" >> "$GITHUB_OUTPUT"
+
+  sign:
+    needs: release
+    if: >-
+      !cancelled() && needs.release.result == 'success' &&
+      github.event_name != 'pull_request' && !inputs.node_version &&
+      github.ref == 'refs/heads/main' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.release.outputs.archives || '[]') }}
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/sign-node.yml
+    with:
+      version: ${{ matrix.version }}
+      sha256: ${{ matrix.sha256 }}

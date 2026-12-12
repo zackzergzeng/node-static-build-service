@@ -172,14 +172,29 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 
 ### 校验下载
 
-```sh
-sha256sum -c node-v24.22.3-linux-x64.tar.xz.sha256   # macOS 用 shasum -a 256 -c
+下载本仓库同一版本的 Linux x64 包及配套文件，共 **6 个文件**。在可信的
+`main` 检出目录中使用 Python 3.11+、GnuPG 2.4 和支持
+`gh attestation verify` 的新版 GitHub CLI。
 
-# 如果发布了 GPG 分离签名（SIGN_KEY_ID），先导入你在仓库里公开的公钥，再：
-gpg --verify node-v24.22.3-linux-x64.tar.xz.asc node-v24.22.3-linux-x64.tar.xz
+```sh
+version=v24.24.0
+archive="node-${version}-linux-x64.tar.xz"
+gh release download "node-${version}" --repo zackzergzeng/node-static-build-service \
+  --pattern "$archive*" --dir downloads
+python3 .github/scripts/sign-node.py verify "downloads/$archive"
 ```
 
-请把公钥放在同一个仓库（例如 README 或 Release 说明）里，方便使用者验签。
+命令成功退出后再解包运行。每份新签名使用独立的 Ed25519 密钥。脚本先通过
+`.asc.sigstore.json` 核对分离签名 `.asc` 的 GitHub 证明，确认签名来自本仓库
+`main` 上的[签名工作流](.github/workflows/sign-node.yml)，由 GitHub 托管的
+执行器生成，文件名也与当前版本一致。然后在临时密钥环中用签名内嵌的公钥
+验证压缩包，并核对独立公钥 `.pub.asc`、`.sha256` 和 `.manifest.json`。
+整个过程不会改动你的个人密钥环。
+
+GnuPG 可能提示新公钥的所有者信任级别未知。单凭 GPG 验签成功无法确认发布者，
+因为包、公钥和签名可能被一同替换。请同时核对 GitHub 证明。该证明覆盖签名文件，
+Node.js 官方源码的签名由构建阶段另行验证。
+首发三个版本的[公钥指纹和签名证明](SECURITY.md#first-release-fingerprints)可单独核对。
 
 ## GitHub 托管构建
 
@@ -215,8 +230,8 @@ Alpine 容器编译静态 `node`，打包内置 npm、npx 及许可证。Ubuntu 
 ELF 是否包含动态解释器或依赖的共享库。压缩包、校验文件及 manifest 作为
 Actions artifact 保留 1 天；正式发布的文件可在对应版本的 Release 下载。
 
-每个版本有独立的编译作业，超时为 300 分钟，只有仓库读权限。发布作业使用
-本次运行的 `GITHUB_TOKEN` 和 `contents: write` 权限，保留已有资产。私有仓库
+每个版本有独立的编译作业，超时为 300 分钟，只有仓库读权限。发布和签名作业
+各自使用当次运行的临时写入令牌，保留已有附件。私有仓库
 跳过版本查询、编译与发布。GitHub 托管任务生成 Linux x64 包，Linux arm64
 可在 ARM64 主机上本地编译。
 
@@ -247,7 +262,19 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
   | jq -r '.[] | select(.tag_name | startswith("node-v")) | .tag_name'
 ```
 
-### 可选签名
+### 托管签名与补签
+
+发布后，签名作业用已通过烟测的压缩包摘要核对线上原件，签名后清理临时私钥。
+工作流验签并确认证明有效后才上传三个签名相关文件。Release 刚出现时签名可能
+仍在执行。若签名失败，请重跑失败作业。每日构建检查会跳过校验文件和 manifest
+齐全的包，即使它缺少签名。
+
+补签历史版本时，维护者可在 **Actions → Sign static Node.js** 选择 `main`，
+填写精确版本号和已验收构建记录中的压缩包 SHA-256（小写）。不要只凭待签名下载包
+自身提供的摘要批准签名。重试会核验并复用已有签名，补齐缺失的证明或公钥，发现
+冲突立即停止，不重新编译。
+
+### 自托管构建的可选签名
 
 设置了 `SIGN_KEY_ID`，并且 `GNUPGHOME` 里能用到对应私钥（只读挂载密钥环，
 目录权限 700）时，脚本会生成分离的 ASCII 签名 `*.tar.xz.asc`。密钥需要能
@@ -266,7 +293,7 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 
 按提交查验对应的记录：
 
-- **CI** 运行 ShellCheck、Hadolint、构建选项及发布恢复的离线测试。镜像作业构建 Dockerfile 并启动容器执行 `--help`。[CI 运行记录](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
+- **CI** 运行 ShellCheck、Hadolint、构建选项、签名和发布恢复的离线测试。镜像作业构建 Dockerfile 并启动容器执行 `--help`。[CI 运行记录](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
 - **Build static Node.js** 列出每个 Linux x64 编译作业选定的 Node 版本。打开编译作业可查看压缩包解压后的运行结果和 Actions artifact。[构建记录](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
 - **Releases** 列出实际发布的版本及其压缩包、校验文件和 manifest。[发布文件](https://github.com/zackzergzeng/node-static-build-service/releases)
 

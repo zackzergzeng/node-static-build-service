@@ -516,6 +516,7 @@ test_publish_lookup_failure_does_not_create() {
 test_workflow_shape() {
   python3 - "$workflow" "$script" <<'PY'
 import sys
+from pathlib import Path
 import yaml
 
 workflow, script = sys.argv[1:]
@@ -566,7 +567,7 @@ if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
 resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
 if "'v26.13.1'" not in resolve["env"]["NODE_VERSION"]:
     raise SystemExit("PR regression build must use the original failing Node version")
-if list(jobs) != ["plan", "compile", "release"]:
+if list(jobs) != ["plan", "compile", "release", "sign"]:
     raise SystemExit(f"jobs are {list(jobs)}")
 
 def run_text(job):
@@ -577,8 +578,28 @@ def run_text(job):
     return "\n".join(parts)
 
 writers = [name for name, job in jobs.items() if job["permissions"].get("contents") == "write"]
-if writers != ["release"]:
+if writers != ["release", "sign"]:
     raise SystemExit(f"contents write jobs: {writers}")
+if jobs["release"]["permissions"] != {"contents": "write"}:
+    raise SystemExit("publication must not be able to issue attestations")
+sign = jobs["sign"]
+sign_permissions = {"contents": "write", "id-token": "write", "attestations": "write"}
+if (sign["permissions"] != sign_permissions or sign["needs"] != "release" or
+        sign["uses"] != "./.github/workflows/sign-node.yml" or "secrets" in sign or
+        "needs.release.result == 'success'" not in sign["if"] or
+        "!inputs.node_version" not in sign["if"] or
+        "github.event_name != 'pull_request'" not in sign["if"] or
+        "needs.release.outputs.archives" not in sign["strategy"]["matrix"]["include"]):
+    raise SystemExit("signing must follow successful default-branch publication")
+sign_text = Path(workflow).with_name("sign-node.yml").read_text()
+sign_doc = yaml.load(sign_text, Loader=Loader)
+sign_job = sign_doc["jobs"]["sign"]
+if (set(sign_doc["on"]) != {"workflow_call", "workflow_dispatch"} or
+        sign_doc["permissions"] != {} or sign_job["permissions"] != sign_permissions or
+        "secrets." in sign_text or "pull_request" in sign_text or
+        "github.event.repository.private == false" not in sign_job["if"] or
+        "github.ref == 'refs/heads/main'" not in sign_job["if"]):
+    raise SystemExit("signing workflow must be isolated and limited to public main")
 if jobs["plan"]["permissions"] != {"contents": "read"}:
     raise SystemExit("plan is not read-only")
 if jobs["compile"]["permissions"] != {"contents": "read"}:
@@ -598,8 +619,8 @@ if "github.ref == format('refs/heads/{0}', github.event.repository.default_branc
 if "!inputs.node_version" not in jobs["release"]["if"]:
     raise SystemExit("pinned regression builds may publish")
 
-for job in jobs.values():
-    for step in job["steps"]:
+for job in [*jobs.values(), sign_job]:
+    for step in job.get("steps", []):
         if step.get("uses", "").startswith("actions/checkout"):
             if str(step["with"]["persist-credentials"]).lower() != "false":
                 raise SystemExit("checkout persists credentials")

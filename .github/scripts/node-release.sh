@@ -346,8 +346,9 @@ not marked Latest.
 
 Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${version}
 
-Verify a download with sha256sum -c on the .sha256 asset (macOS: shasum -a 256 -c).
-If a .asc asset is present, verify it with gpg --verify against the tar.xz.
+Before extracting, [verify the signature and GitHub attestation](https://github.com/${repo_name}/blob/main/README.md#verifying-a-download)
+or follow the [中文验签说明](https://github.com/${repo_name}/blob/main/README.zh-CN.md#校验下载).
+Wait for the .asc, .pub.asc and .asc.sigstore.json files to appear.
 
 The archive includes the Node.js LICENSE, npm's LICENSE.npm, and a NOTICE.
 A .manifest.json asset says distribution=full and repeats the archive

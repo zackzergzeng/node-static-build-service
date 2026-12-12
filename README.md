@@ -215,16 +215,34 @@ OpenSSL versions used for the build.
 
 ### Verifying a download
 
-```sh
-sha256sum -c node-v24.22.3-linux-x64.tar.xz.sha256   # macOS: shasum -a 256 -c
+For the Linux x64 packages on this repository, download **all six files**
+for the same version. From a trusted checkout of `main`, use Python 3.11+,
+GnuPG 2.4 and a current GitHub CLI with `gh attestation verify`.
 
-# If you publish GPG detached signatures (SIGN_KEY_ID), import the public
-# key you posted next to the files, then:
-gpg --verify node-v24.22.3-linux-x64.tar.xz.asc node-v24.22.3-linux-x64.tar.xz
+```sh
+version=v24.24.0
+archive="node-${version}-linux-x64.tar.xz"
+gh release download "node-${version}" --repo zackzergzeng/node-static-build-service \
+  --pattern "$archive*" --dir downloads
+python3 .github/scripts/sign-node.py verify "downloads/$archive"
 ```
 
-Post your public key on the same repository (for example in the README or a
-release) so users can check signatures.
+Wait for a successful exit before extracting or running the archive. Each
+new signature uses a fresh Ed25519 key. The verifier first authenticates
+the detached signature (`.asc`) against its GitHub attestation
+(`.asc.sigstore.json`). It checks the repository, signing workflow on
+`main`, GitHub-hosted runner and exact filename. GnuPG then checks the
+archive against the embedded public key in an isolated keyring. The verifier
+compares that key with `.pub.asc` and checks `.sha256` and `.manifest.json`.
+It does not change your personal keyring.
+
+GnuPG can report unknown owner trust for a new key. An attacker could
+replace a package, key and signature together, so a GPG check alone cannot
+authenticate the publisher. The [signing workflow](.github/workflows/sign-node.yml)
+is the trust anchor. The attestation covers the signature produced by that
+workflow. Node.js upstream authenticates its own source releases separately.
+See the [first release fingerprints](SECURITY.md#first-release-fingerprints)
+for the original three Linux x64 packages.
 
 ## GitHub-hosted builds
 
@@ -266,8 +284,8 @@ artifact contains the archive, its checksum and manifest, and is retained
 for one day. Published files remain available under the versioned Release.
 
 Each version compiles in a separate job with a 300-minute timeout and
-read-only repository access. Only the release job receives `contents: write`.
-It uses the per-run token and preserves existing assets. A private repository
+read-only repository access. Publication and signing use separate jobs
+with per-run write tokens and preserve existing assets. A private repository
 skips version lookup, compilation, and publishing. The hosted build produces
 Linux x64 packages. Build locally on an ARM64 host for Linux arm64.
 
@@ -298,7 +316,22 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
   | jq -r '.[] | select(.tag_name | startswith("node-v")) | .tag_name'
 ```
 
-### Optional signing
+### Signing and recovery
+
+After publication the signing job checks the release against the SHA-256
+of the smoke-tested artifact, signs the original bytes and deletes its
+private key. It verifies the attestation and signature before attaching
+the three signing files. A release can briefly appear before signing ends.
+If signing fails, rerun the failed job. The daily build skips packages with
+complete checksums and manifests even when a signature is missing.
+
+For an older build, maintainers can run **Actions → Sign static Node.js**
+on `main`. Supply the exact Node version and the lowercase archive SHA-256
+from a previously verified build. Never approve a hash based solely on the
+download being signed. A retry verifies and reuses an existing signature,
+recovers missing signing files and stops on conflicts. It never recompiles.
+
+### Optional signing on a self-hosted builder
 
 If `SIGN_KEY_ID` is set and the secret key is available in `GNUPGHOME` (mount
 the keyring read-only, mode 700), the job writes a detached armored signature
@@ -346,7 +379,7 @@ that architecture. QEMU emulation can be tens of times slower.
 
 For a given commit, check the following results:
 
-- **CI** runs ShellCheck, Hadolint, and offline tests for build options and release recovery. Its image job builds the Dockerfile and starts the container to run `--help`. [CI runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
+- **CI** runs ShellCheck, Hadolint, and offline tests for build options, signing and release recovery. Its image job builds the Dockerfile and starts the container to run `--help`. [CI runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
 - **Build static Node.js** shows the version selected for each Linux x64 compile. Open its compile job to see the extracted-package smoke test and the resulting Actions artifact. [Build runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
 - **Releases** lists the versioned packages actually published with their checksum and manifest. [Release assets](https://github.com/zackzergzeng/node-static-build-service/releases)
 

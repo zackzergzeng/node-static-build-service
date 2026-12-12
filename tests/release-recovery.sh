@@ -169,3 +169,30 @@ unset RACE_FORMATTED_MANIFEST
 if cmp -s "$files/$archive.manifest.json" "$local_dir/$archive.manifest.json"; then exit 1; fi
 [[ "$(publish)" == present ]]
 echo "ok  a simultaneous manifest upload with equivalent JSON is idempotent"
+
+# Run the real Actions publisher against the offline fixture. Only planned
+# archives can reach the signing matrix, and the hash must come from the tar.
+mkdir -p "$tmp/run/dist/$name"
+cp "$local_dir/$archive"{,.sha256,.manifest.json} "$tmp/run/dist/$name/"
+ln -s "$root/.github" "$tmp/run/.github"
+cd "$tmp/run"
+python3 - <<'PY' > publish.sh
+import yaml
+with open(".github/workflows/build-node.yml", encoding="utf-8") as stream:
+    steps = yaml.safe_load(stream)["jobs"]["release"]["steps"]
+print(next(s["run"] for s in steps if s.get("id") == "publish"))
+PY
+export GITHUB_OUTPUT="$tmp/outputs" GITHUB_REPOSITORY=example/builds
+export PLANNED='["v26.13.1"]'
+must_fail bash publish.sh
+PLANNED="$(jq -cn --arg v "$version" '[$v]')"
+printf 'untrusted signature\n' > "dist/$name/$archive.asc"
+must_fail bash publish.sh
+rm "dist/$name/$archive.asc"
+[[ ! -s "$GITHUB_OUTPUT" ]]
+bash publish.sh
+output="$(cat "$GITHUB_OUTPUT")"
+[[ "$output" == archives=* ]]
+jq -e --arg version "$version" --arg hash "$(sha256sum < "$local_dir/$archive" | cut -d' ' -f1)" \
+  '. == [{version:$version,sha256:$hash}]' <<< "${output#archives=}" >/dev/null
+echo "ok  only planned archives and their tested digests reach the signing workflow"
