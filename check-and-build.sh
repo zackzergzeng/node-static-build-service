@@ -8,7 +8,7 @@
 # Steps for a build: GPG-verify SHASUMS256.txt, download and SHA256-check the
 # source, extract it fresh, optionally swap in OPENSSL_VERSION, configure,
 # make install into a staging directory, verify version and static linkage,
-# prune everything but bin/ (and lib/ with npm), add LICENSE and NOTICE,
+# retain bin/ and the bundled package managers under lib/, add LICENSE and NOTICE,
 # rename into place, pack, optionally sign and publish to a GitHub Release.
 #
 #   check-and-build.sh            check, and build when a release is missing
@@ -37,8 +37,16 @@ Environment:
                            Override those three directories individually.
   JOBS                     make -j value. Default: CPU count, capped at one
                            job per 2 GiB of memory.
-  WITH_NPM=1               Also install Node's bundled npm; lib/ is kept next
-                           to bin/ and the directory name gets -npm.
+  WITHOUT_NPM=0            Default installs Node's bundled npm and npx.
+                           Set to 1 to pass --without-npm. That tree is named
+                           with a -local suffix and is not published as the
+                           canonical release asset. npm and npx are JavaScript
+                           scripts, not static executables.
+  WITHOUT_COREPACK=0       Default keeps Node's own Corepack default. Set to
+                           1 to pass --without-corepack when this Node version
+                           still has that option (22 and 24). Node 26 has no
+                           such option and the request fails. A value of 1
+                           also forces the -local name and is not published.
   OPENSSL_VERSION          Replace the bundled OpenSSL (downloaded and
                            SHA256-checked from the OpenSSL GitHub release).
                            Unset: keep the OpenSSL shipped with Node.js.
@@ -57,8 +65,8 @@ Environment:
                            zackzergzeng/node-static-build-service.
                            Unset: keep artifacts local only. Creates a GitHub
                            Release tagged node-v<version> if needed (not marked
-                           "Latest"), then uploads the tarball, .sha256, and
-                           .asc (if present). Existing assets are skipped, never
+                           "Latest"), then uploads the tarball, .sha256,
+                           .manifest.json and .asc (if present). Existing assets are never
                            overwritten. x64 and arm64 hosts append to the same
                            release.
   GH_TOKEN                 Fine-grained PAT with Contents: Read and write.
@@ -73,13 +81,24 @@ USAGE
 }
 
 CHECK_ONLY=0
+SELECT_CONFIGURE_ARGS=0
+PRINT_DISTRIBUTION=0
+CHECK_PACKAGE_LAYOUT=0
+PACKAGE_LAYOUT_DIR=""
 case "${1:-}" in
   "") ;;
   --check) CHECK_ONLY=1 ;;
+  --select-configure-args) SELECT_CONFIGURE_ARGS=1 ;;
+  --print-distribution) PRINT_DISTRIBUTION=1 ;;
+  --check-package-layout)
+    PACKAGE_LAYOUT_DIR="${2:?}"
+    CHECK_PACKAGE_LAYOUT=1
+    ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_DIR="${DATA_DIR:-/data}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-${DATA_DIR}/output}"
 WORK_DIR="${WORK_DIR:-${DATA_DIR}/work}"
@@ -89,7 +108,7 @@ DIST_URL="${NODE_DIST_URL:-https://nodejs.org/dist}"
 KEYRING_URL="${NODE_RELEASE_KEYRING_URL:-https://github.com/nodejs/release-keys/raw/HEAD/gpg/pubring.kbx}"
 NODE_MAJOR="${NODE_MAJOR:-24}"
 NODE_VERSION="${NODE_VERSION:-}"
-WITH_NPM="${WITH_NPM:-0}"
+WITHOUT_COREPACK="${WITHOUT_COREPACK:-0}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-}"
 SKIP_GPG_VERIFY="${SKIP_GPG_VERIFY:-0}"
 NODE_KEYRING="${NODE_KEYRING:-}"
@@ -105,14 +124,61 @@ ts() { date '+%Y-%m-%d %H:%M:%S %Z'; }
 log() { echo "$(ts) $*"; }
 die() { echo "$(ts) ERROR: $*" >&2; exit 1; }
 
+# Flags other than --prefix. The default passes no Corepack flag, so Node
+# keeps its own default. --with-corepack is never passed. WITHOUT_COREPACK=1
+# is accepted only when --without-corepack is still a real option.
+select_configure_args() {
+  local help="$1"
+  [[ -n "${help}" ]] || die "configure --help produced no output"
+  configure_args=(--enable-static --fully-static)
+  if [[ "${WITHOUT_COREPACK}" == "1" ]]; then
+    if [[ "${help}" == *"--without-corepack"* ]]; then
+      configure_args+=(--without-corepack)
+    else
+      die "WITHOUT_COREPACK=1 is not supported by this Node configure (no --without-corepack). Node 26 leaves Corepack off unless --with-corepack is passed, and this build does not pass --with-corepack."
+    fi
+  fi
+  if [[ "${WITHOUT_NPM}" == "1" ]]; then
+    if [[ "${help}" == *"--without-npm"* ]]; then
+      configure_args+=(--without-npm)
+    else
+      die "WITHOUT_NPM=1 is not supported by this Node configure (no --without-npm)"
+    fi
+  fi
+}
+
+# canonical: default full distribution, archive node-<version>-linux-<arch>.
+# local: an explicit exclusion. That tree must not use the canonical name.
+distribution_scope() {
+  if [[ "${WITHOUT_NPM}" == "0" && "${WITHOUT_COREPACK}" == "0" ]]; then
+    printf '%s\n' canonical
+  else
+    printf '%s\n' local
+  fi
+}
+
 [[ "${NODE_MAJOR}" =~ ^[0-9]+$ ]] || die "NODE_MAJOR must be an integer"
 [[ -z "${NODE_VERSION}" || "${NODE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   die "NODE_VERSION must look like v24.22.3"
 [[ "${KEYRING_MAX_AGE_DAYS}" =~ ^[0-9]+$ ]] || die "KEYRING_MAX_AGE_DAYS must be an integer"
-for flag in WITH_NPM SKIP_GPG_VERIFY KEEP_SOURCE; do
+if [[ -n "${WITH_NPM+x}" ]]; then
+  die "WITH_NPM is not supported; use WITHOUT_NPM=0 or WITHOUT_NPM=1"
+fi
+WITHOUT_NPM="${WITHOUT_NPM:-0}"
+for flag in WITHOUT_NPM WITHOUT_COREPACK SKIP_GPG_VERIFY KEEP_SOURCE; do
   case "${!flag}" in 0|1) ;; *) die "${flag} must be 0 or 1" ;; esac
 done
 case "${NOTIFY_FORMAT}" in plain|wecom|dingtalk|feishu) ;; *) die "NOTIFY_FORMAT must be plain, wecom, dingtalk or feishu" ;; esac
+
+if [[ "${SELECT_CONFIGURE_ARGS}" -eq 1 ]]; then
+  select_configure_args "$(cat)"
+  printf '%s\n' "${configure_args[@]}"
+  exit 0
+fi
+if [[ "${PRINT_DISTRIBUTION}" -eq 1 ]]; then
+  distribution_scope
+  exit 0
+fi
 
 mkdir -p "${OUTPUT_ROOT}" "${WORK_DIR}" "${LOG_DIR}"
 
@@ -233,7 +299,7 @@ default_jobs() {
 
 # --- Build steps --------------------------------------------------------------
 # These use the globals set before the build: version, archive, ossl,
-# source_dir, staging, build_log, JOBS, WITH_NPM, OPENSSL_VERSION and
+# source_dir, staging, build_log, JOBS, WITHOUT_NPM, OPENSSL_VERSION and
 # OPENSSL_CONFIG_ARCH. verify_static sets runtime_openssl and npm_version.
 
 # The image provides every tool; fail early with a clear message if not.
@@ -293,20 +359,68 @@ replace_openssl() {
 }
 
 compile_node() {
-  local args=(--enable-static --fully-static --prefix="${staging}" --without-corepack)
-  if [[ "${WITH_NPM}" == "1" ]]; then
+  local help
+  cd "${source_dir}"
+  help="$(./configure --help 2>&1)" || die "could not read ./configure --help"
+  select_configure_args "${help}"
+  configure_args+=(--prefix="${staging}")
+  if [[ "${WITHOUT_NPM}" == "0" ]]; then
     log "[3/5] configuring (npm: installing the copy bundled with Node.js)"
   else
     log "[3/5] configuring (npm: skipped)"
-    args+=(--without-npm)
   fi
-  cd "${source_dir}"
-  ./configure "${args[@]}"
+  log "configure arguments: ${configure_args[*]}"
+  ./configure "${configure_args[@]}"
 
   log "[4/5] compiling with JOBS=${JOBS}; compiler output goes to ${build_log}"
   if ! make -j"${JOBS}" install >"${build_log}" 2>&1; then
     tail -n 200 "${build_log}" >&2
     die "Node.js build failed; full log: ${build_log}"
+  fi
+}
+
+# npm and npx are symlinks into the bundled npm tree. Their scripts use
+# #!/usr/bin/env node, so the packaged bin directory has to be first on PATH.
+require_npm_layout() {
+  local root="$1" launcher target shebang resolved
+  [[ -f "${root}/lib/node_modules/npm/bin/npm-cli.js" ]] ||
+    die "npm CLI not found: ${root}/lib/node_modules/npm/bin/npm-cli.js"
+  [[ -f "${root}/lib/node_modules/npm/bin/npx-cli.js" ]] ||
+    die "npx CLI not found: ${root}/lib/node_modules/npm/bin/npx-cli.js"
+  [[ -f "${root}/lib/node_modules/npm/package.json" ]] ||
+    die "npm package.json not found"
+  [[ -f "${root}/lib/node_modules/npm/LICENSE" ]] ||
+    die "npm LICENSE not found under lib/node_modules/npm"
+  for launcher in npm npx; do
+    [[ -L "${root}/bin/${launcher}" ]] || die "bin/${launcher} is not a symlink"
+    target="$(readlink "${root}/bin/${launcher}")"
+    [[ "${target}" == "../lib/node_modules/npm/bin/${launcher}-cli.js" ]] ||
+      die "bin/${launcher} points at ${target}"
+  done
+  for launcher in npm-cli.js npx-cli.js; do
+    shebang="$(head -n 1 "${root}/lib/node_modules/npm/bin/${launcher}")"
+    [[ "${shebang}" == "#!/usr/bin/env node" ]] ||
+      die "${launcher} shebang is '${shebang}', expected #!/usr/bin/env node"
+  done
+  resolved="$(PATH="${root}/bin:/usr/bin:/bin" command -v node)" ||
+    die "packaged node is not executable"
+  [[ "${resolved}" == "${root}/bin/node" ]] ||
+    die "PATH would run ${resolved} instead of ${root}/bin/node"
+}
+
+assert_package_complete() {
+  local root="$1"
+  [[ -x "${root}/bin/node" ]] ||
+    die "incomplete package at ${root}: missing bin/node. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
+  [[ -s "${root}/LICENSE" && -s "${root}/NOTICE" ]] ||
+    die "incomplete package at ${root}: missing LICENSE or NOTICE. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
+  if [[ -L "${root}/bin/corepack" && ! -x "${root}/bin/corepack" ]]; then
+    die "incomplete package at ${root}: broken bin/corepack launcher"
+  fi
+  if [[ "${WITHOUT_NPM}" == "0" ]]; then
+    require_npm_layout "${root}"
+    [[ -s "${root}/LICENSE.npm" ]] ||
+      die "incomplete package at ${root}: missing LICENSE.npm. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
   fi
 }
 
@@ -321,37 +435,46 @@ verify_static() {
     [[ "${runtime_openssl}" == "${OPENSSL_VERSION}" ]] ||
       die "unexpected runtime OpenSSL ${runtime_openssl}, expected ${OPENSSL_VERSION}"
   fi
-  if [[ "${WITH_NPM}" == "1" ]]; then
-    [[ -f "${staging}/lib/node_modules/npm/bin/npm-cli.js" ]] ||
-      die "npm CLI not found: ${staging}/lib/node_modules/npm/bin/npm-cli.js"
-    [[ -e "${staging}/bin/npm" ]] || die "npm launcher not found: ${staging}/bin/npm"
+  if [[ "${WITHOUT_NPM}" == "0" ]]; then
+    require_npm_layout "${staging}"
     expected_npm="$("${node_bin}" -p "require('${source_dir}/deps/npm/package.json').version")"
-    npm_version="$(PATH="${staging}/bin:${PATH}" "${staging}/bin/npm" --version)" ||
+    # npm and npx start with #!/usr/bin/env node. This PATH puts the packaged
+    # node first, ahead of any node installed on the host.
+    npm_version="$(PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/npm" --version)" ||
       die "npm --version failed"
     [[ "${npm_version}" == "${expected_npm}" ]] ||
       die "unexpected npm version: ${npm_version}, expected ${expected_npm}"
+    PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/npx" --version >/dev/null ||
+      die "npx --version failed"
   fi
-  if readelf -l "${node_bin}" | grep -q 'Requesting program interpreter'; then
+  local program_headers dynamic_section
+  program_headers="$(readelf -lW "${node_bin}")"
+  dynamic_section="$(readelf -dW "${node_bin}")"
+  if grep -qw INTERP <<< "${program_headers}"; then
     die "binary contains a dynamic program interpreter"
   fi
-  if readelf -d "${node_bin}" | grep -q '(NEEDED)'; then
+  if grep -q '(NEEDED)' <<< "${dynamic_section}"; then
     die "binary contains a dynamic library dependency"
   fi
   file "${node_bin}"
 }
 
-# Keep bin/ only (plus lib/, where npm lives, with WITH_NPM=1).
-# LICENSE and NOTICE are added after the staging directory is renamed into place.
+# Corepack is installed under lib/ independently of npm on Node 22 and 24.
 prune_output() {
   local entry base
   for entry in "${staging}"/*; do
     [[ -e "${entry}" || -L "${entry}" ]] || continue
     base="$(basename "${entry}")"
     [[ "${base}" == bin ]] && continue
-    [[ "${WITH_NPM}" == "1" && "${base}" == lib ]] && continue
+    [[ "${base}" == lib && ( "${WITHOUT_NPM}" == "0" || -d "${entry}/node_modules/corepack" ) ]] && continue
     rm -rf "${entry}"
   done
 }
+
+if [[ "${CHECK_PACKAGE_LAYOUT}" -eq 1 ]]; then
+  assert_package_complete "${PACKAGE_LAYOUT_DIR}"
+  exit 0
+fi
 
 # --- Which version? ---------------------------------------------------------
 if [[ -n "${NODE_VERSION}" ]]; then
@@ -363,9 +486,13 @@ else
   log "latest Node.js v${NODE_MAJOR} release: ${version} (${ARCH})"
 fi
 
-suffix=""
-[[ "${WITH_NPM}" == "1" ]] && suffix="-npm"
-name="node-${version}-linux-${ARCH}${suffix}"
+distribution_scope="$(distribution_scope)"
+local_options="WITHOUT_NPM=${WITHOUT_NPM} WITHOUT_COREPACK=${WITHOUT_COREPACK}"
+if [[ "${distribution_scope}" == "canonical" ]]; then
+  name="node-${version}-linux-${ARCH}"
+else
+  name="node-${version}-linux-${ARCH}-local"
+fi
 final_dir="${OUTPUT_ROOT}/${name}"
 package="${OUTPUT_ROOT}/${name}.tar.xz"
 
@@ -373,37 +500,32 @@ pack_output() {
   local tmp="${OUTPUT_ROOT}/.${name}.tar.xz.tmp"
   rm -f "${tmp}"
   tar -C "${OUTPUT_ROOT}" -cJf "${tmp}" "${name}"
+  if [[ -e "${package}.asc" ]] && ! cmp -s "${tmp}" "${package}"; then
+    rm -f "${package}.asc"
+  fi
+  # A stopped pack must leave the cache eligible for repair on the next run.
+  rm -f "${package}.sha256" "${package}.manifest.json"
   mv -f "${tmp}" "${package}"
   (cd "${OUTPUT_ROOT}" && sha256sum "${name}.tar.xz" > "${name}.tar.xz.sha256.tmp" &&
      mv -f "${name}.tar.xz.sha256.tmp" "${name}.tar.xz.sha256")
+  if [[ "${distribution_scope}" == "canonical" ]]; then
+    jq -n \
+      --arg archive "$(basename "${package}")" \
+      --arg sha "$(awk 'NR==1 { print tolower($1) }' "${package}.sha256")" \
+      '{distribution:"full", archive:$archive, sha256:$sha, npm:true, npx:true,
+        licenses:["LICENSE","LICENSE.npm","NOTICE"]}' \
+      > "${package}.manifest.json.tmp"
+    mv -f "${package}.manifest.json.tmp" "${package}.manifest.json"
+  fi
   log "packed: ${package} ($(cut -d' ' -f1 "${package}.sha256"))"
 }
 
-# Copy redistribution notices into $1 (the artifact directory).
-# Pass 1 as $2 on a fresh build: Node's LICENSE is required, and npm's LICENSE
-# is required when WITH_NPM=1. On a re-pack of an existing tree, missing
-# licenses are only warned about.
+# Include redistribution notices before making a fresh tree available for reuse.
 add_distribution_files() {
-  local dest="$1" require="${2:-0}" npm_lic
-
-  if [[ -n "${source_dir:-}" && -f "${source_dir}/LICENSE" ]]; then
-    cp -f "${source_dir}/LICENSE" "${dest}/LICENSE"
-  fi
-  if [[ "${require}" == "1" ]]; then
-    [[ -f "${dest}/LICENSE" ]] || die "Node.js LICENSE not found at ${source_dir:-?}/LICENSE"
-  elif [[ ! -f "${dest}/LICENSE" ]]; then
-    log "WARNING: Node.js LICENSE is missing from ${dest}; packing without it"
-  fi
-
-  if [[ "${WITH_NPM}" == "1" ]]; then
-    npm_lic="${dest}/lib/node_modules/npm/LICENSE"
-    if [[ -f "${npm_lic}" ]]; then
-      cp -f "${npm_lic}" "${dest}/LICENSE.npm"
-    elif [[ "${require}" == "1" ]]; then
-      die "npm LICENSE not found at ${npm_lic}"
-    else
-      log "WARNING: npm LICENSE not found at ${npm_lic}"
-    fi
+  local dest="$1"
+  cp "${source_dir}/LICENSE" "${dest}/LICENSE"
+  if [[ "${WITHOUT_NPM}" == "0" ]]; then
+    cp "${dest}/lib/node_modules/npm/LICENSE" "${dest}/LICENSE.npm"
   fi
 
   cat > "${dest}/NOTICE" <<'NOTICE'
@@ -419,8 +541,15 @@ This node binary is fully statically linked (--enable-static
 --fully-static). It cannot load native addons.
 
 License texts for Node.js and its bundled components are in the LICENSE
-file in this directory. If this archive was built with npm, npm's license
-is in LICENSE.npm (and at lib/node_modules/npm/LICENSE).
+file in this directory. A full archive also includes npm's license in
+LICENSE.npm (and at lib/node_modules/npm/LICENSE). npm and npx are
+JavaScript scripts run by bin/node through #!/usr/bin/env node; they are
+not static executables. Put this archive's bin directory first on PATH.
+Corepack follows this Node.js version's default install. This build does
+not pass --with-corepack and does not download yarn or pnpm.
+WITHOUT_COREPACK=1 is a local exclusion only, and only where configure
+still accepts --without-corepack. This build does not include the TC39
+Temporal JavaScript API.
 NOTICE
 }
 
@@ -450,13 +579,6 @@ sign_package() {
   log "signed: ${package}.asc"
 }
 
-# Run gh against PUBLISH_GITHUB_REPO. Prompts and update nags are disabled.
-# The token is taken from GH_TOKEN or GITHUB_TOKEN; it is never logged.
-gh_cmd() {
-  GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 \
-    gh --repo "${PUBLISH_GITHUB_REPO}" "$@"
-}
-
 gh_has_auth() {
   if [[ -n "${GH_TOKEN:-}" || -n "${GITHUB_TOKEN:-}" ]]; then
     return 0
@@ -483,8 +605,14 @@ This is an unofficial community build of Node.js ${version}, produced by
 It is **not affiliated with, endorsed by, or sponsored by** the OpenJS
 Foundation or the Node.js project.
 
-These binaries are fully statically linked (\`--enable-static --fully-static\`)
-and **cannot load native addons**.
+The \`node\` binary is fully statically linked (\`--enable-static --fully-static\`)
+and **cannot load native addons**. This canonical archive also contains the
+npm and npx bundled with this Node.js release. Those are JavaScript
+scripts, not static executables. Put the archive's \`bin\` directory first
+on \`PATH\` so \`#!/usr/bin/env node\` runs this \`node\`. Corepack follows
+that Node.js version's own default. This build does not pass
+\`--with-corepack\` and does not download yarn or pnpm. The TC39 Temporal
+JavaScript API is not included.
 
 Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${version}
 
@@ -496,8 +624,11 @@ sha256sum -c node-${version}-linux-x64.tar.xz.sha256   # macOS: shasum -a 256 -c
 gpg --verify node-${version}-linux-x64.tar.xz.asc node-${version}-linux-x64.tar.xz
 \`\`\`
 
-Replace \`x64\` with \`arm64\` as needed. Packages built with npm have a
-\`-npm\` suffix in the filename.
+Replace \`x64\` with \`arm64\` as needed. A \`.manifest.json\` asset records
+that this archive is a full distribution and repeats its sha256. An older
+asset with the same tar name but no manifest is not treated as this package
+and is not overwritten. \`WITHOUT_NPM=1\` and \`WITHOUT_COREPACK=1\` stay on
+the build machine under a \`-local\` name and are not uploaded here.
 
 ## Build
 
@@ -509,94 +640,25 @@ x64 and arm64 builders append their assets to this same release.
 NOTES
 }
 
-# Create the node-v<version> release if it does not exist yet. Never mark it
-# as the repository "Latest" release (that name is reserved for project tags
-# such as 0.1.0). A concurrent create from the other architecture is fine.
-ensure_github_release() {
-  local tag="$1" notes
-  if gh_cmd release view "${tag}" --json tagName >/dev/null 2>&1; then
-    log "GitHub release ${tag} already exists"
-    return 0
+publish_artifacts() {
+  local publisher="${script_dir}/node-release.sh" notes result rc=0
+  if [[ ! -f "${publisher}" ]]; then
+    publisher="${script_dir}/.github/scripts/node-release.sh"
   fi
-  notes="$(mktemp "${WORK_DIR}/release-notes.XXXXXX")"
-  write_release_notes "${notes}"
-  if gh_cmd release create "${tag}" \
-        --title "Node.js ${version} static (unofficial build)" \
-        --notes-file "${notes}" \
-        --latest=false; then
-    rm -f "${notes}"
-    log "created GitHub release ${tag} (not marked Latest)"
-    return 0
+  notes="$(mktemp "${WORK_DIR}/release-notes.XXXXXX")" || return 1
+  if write_release_notes "${notes}"; then
+    result="$(bash "${publisher}" publish --self-hosted --repo "${PUBLISH_GITHUB_REPO}" \
+      --version "${version}" --arch "${ARCH}" --assets-dir "${OUTPUT_ROOT}" --notes-file "${notes}")" || rc=$?
+  else
+    rc=1
   fi
   rm -f "${notes}"
-  if gh_cmd release view "${tag}" --json tagName >/dev/null 2>&1; then
-    log "GitHub release ${tag} already exists (created concurrently)"
-    return 0
-  fi
-  log "WARNING: failed to create GitHub release ${tag}"
-  return 1
-}
-
-release_has_asset() {
-  local tag="$1" name="$2"
-  gh_cmd release view "${tag}" --json assets --jq '.assets[].name' 2>/dev/null |
-    grep -Fxq "${name}"
-}
-
-# Upload $2 to release $1. Never use --clobber; skip if the name is already there.
-upload_release_asset() {
-  local tag="$1" file="$2" base
-  base="$(basename "${file}")"
-  if release_has_asset "${tag}" "${base}"; then
-    log "GitHub release ${tag} already has ${base}; not overwriting"
-    return 0
-  fi
-  if gh_cmd release upload "${tag}" "${file}"; then
-    log "uploaded ${base} to ${tag}"
-    LAST_PUBLISH_UPLOADED=1
-    return 0
-  fi
-  if release_has_asset "${tag}" "${base}"; then
-    log "GitHub release ${tag} already has ${base}; not overwriting"
-    return 0
-  fi
-  log "WARNING: failed to upload ${base} to release ${tag}"
-  return 1
-}
-
-publish_artifacts() {
-  local rc=0 file tag
-  LAST_PUBLISH_UPLOADED=0
-  tag="node-${version}"
-
-  if [[ ! "${PUBLISH_GITHUB_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
-    log "WARNING: PUBLISH_GITHUB_REPO must look like owner/repo"
-    return 1
-  fi
-  if ! command -v gh >/dev/null 2>&1; then
-    log "WARNING: PUBLISH_GITHUB_REPO is set but gh is not installed"
-    return 1
-  fi
-  if ! gh_has_auth; then
-    log "WARNING: PUBLISH_GITHUB_REPO is set but neither GH_TOKEN nor GITHUB_TOKEN is available, and gh is not logged in"
-    return 1
-  fi
-  if ! ensure_github_release "${tag}"; then
-    return 1
-  fi
-
-  for file in "${package}" "${package}.sha256"; do
-    if [[ ! -s "${file}" ]]; then
-      log "WARNING: missing ${file}"
-      rc=1
-      continue
-    fi
-    upload_release_asset "${tag}" "${file}" || rc=1
-  done
-  if [[ -s "${package}.asc" ]]; then
-    upload_release_asset "${tag}" "${package}.asc" || rc=1
-  fi
-  return "${rc}"
+  [[ "${rc}" == 0 ]] || return "${rc}"
+  case "${result}" in
+    uploaded) LAST_PUBLISH_UPLOADED=1 ;;
+    present) ;;
+    *) log "WARNING: unexpected publisher result: ${result}"; return 1 ;;
+  esac
 }
 
 # Sign and/or publish after a successful pack. Failures are logged and
@@ -615,12 +677,15 @@ maybe_sign_and_publish() {
 
   if [[ -n "${OUTPUT_UID:-}" ]]; then
     files=("${final_dir}" "${package}" "${package}.sha256")
+    [[ -e "${package}.manifest.json" ]] && files+=("${package}.manifest.json")
     [[ -e "${package}.asc" ]] && files+=("${package}.asc")
     chown -R "${OUTPUT_UID}:${OUTPUT_GID:-${OUTPUT_UID}}" "${files[@]}" ||
       log "WARNING: chown failed"
   fi
 
-  if [[ -n "${PUBLISH_GITHUB_REPO}" ]]; then
+  if [[ -n "${PUBLISH_GITHUB_REPO}" && "${distribution_scope}" == local ]]; then
+    log "keeping ${name} local because package exclusions are set"
+  elif [[ -n "${PUBLISH_GITHUB_REPO}" ]]; then
     release_url="https://github.com/${PUBLISH_GITHUB_REPO}/releases/tag/node-${version}"
     if publish_artifacts; then
       LAST_PUBLISH_RC=0
@@ -633,9 +698,15 @@ maybe_sign_and_publish() {
   fi
 }
 
+cache_matches_options() {
+  [[ -x "${final_dir}/bin/node" ]] || return 1
+  [[ "${distribution_scope}" == canonical ]] ||
+    [[ -f "${final_dir}/.build-options" && "$(<"${final_dir}/.build-options")" == "${local_options}" ]]
+}
+
 # --- Check only -------------------------------------------------------------
 if [[ "${CHECK_ONLY}" -eq 1 ]]; then
-  if [[ -x "${final_dir}/bin/node" ]]; then
+  if cache_matches_options; then
     log "STATUS: up to date, already built: ${final_dir}/bin/node"
   else
     log "STATUS: new release, not built yet: ${final_dir}"
@@ -656,10 +727,11 @@ if ! flock -n 9; then
   exit 0
 fi
 
-if [[ -x "${final_dir}/bin/node" ]]; then
+if cache_matches_options; then
   log "already built: ${final_dir}/bin/node"
-  if [[ ! -s "${package}" || ! -s "${package}.sha256" ]]; then
-    add_distribution_files "${final_dir}" 0
+  assert_package_complete "${final_dir}"
+  if [[ ! -s "${package}" || ! -s "${package}.sha256" ||
+        ( "${distribution_scope}" == canonical && ! -s "${package}.manifest.json" ) ]]; then
     pack_output
   fi
   maybe_sign_and_publish
@@ -672,7 +744,7 @@ fi
 [[ -f /etc/alpine-release ]] || die "the build must run inside Alpine Linux (the service image)"
 check_build_tools
 command -v gpg >/dev/null 2>&1 || [[ "${SKIP_GPG_VERIFY}" == "1" ]] || die "gpg is required"
-if [[ -n "${PUBLISH_GITHUB_REPO}" ]]; then
+if [[ -n "${PUBLISH_GITHUB_REPO}" && "${distribution_scope}" == canonical ]]; then
   if [[ ! "${PUBLISH_GITHUB_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
     log "WARNING: PUBLISH_GITHUB_REPO must look like owner/repo; the build will continue locally"
   elif ! command -v gh >/dev/null 2>&1; then
@@ -746,11 +818,17 @@ verify_static
 prune_output
 cd "${WORK_DIR}"
 
+add_distribution_files "${staging}"
+assert_package_complete "${staging}"
+if [[ "${distribution_scope}" == local ]]; then
+  printf '%s\n' "${local_options}" > "${staging}/.build-options"
+fi
+# If the process stops after switching trees, never reuse the previous tar.
+rm -f "${package}.sha256"
 rm -rf "${final_dir}"
 mv "${staging}" "${final_dir}"
 log "built: ${final_dir}/bin/node (${version}, OpenSSL ${runtime_openssl}${npm_version:+, npm ${npm_version}}, ${ARCH})"
 
-add_distribution_files "${final_dir}" 1
 pack_output
 maybe_sign_and_publish
 
@@ -761,7 +839,7 @@ rm -rf "${source_dir}" "${sums}" "${sums}.asc"
 elapsed=$(( $(date +%s) - start_epoch ))
 log "SUCCESS: ${name} in $(( elapsed / 60 )) min"
 success_msg="build succeeded: ${name} in $(( elapsed / 60 )) min. artifact: ${package} (sha256 $(cut -d' ' -f1 "${package}.sha256"))"
-if [[ -n "${PUBLISH_GITHUB_REPO}" ]]; then
+if [[ -n "${PUBLISH_GITHUB_REPO}" && "${distribution_scope}" == canonical ]]; then
   if [[ "${LAST_PUBLISH_RC}" -eq 0 ]]; then
     success_msg="${success_msg}; published to https://github.com/${PUBLISH_GITHUB_REPO}/releases/tag/node-${version}"
   else

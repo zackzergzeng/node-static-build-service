@@ -44,11 +44,12 @@ RUN sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
 ENV TZ=UTC \
     DATA_DIR=/data \
     NODE_MAJOR=24 \
+    WITHOUT_NPM=0 \
     CRON_SCHEDULE="15 4 * * *" \
     RUN_ON_START=0
 
-COPY check-and-build.sh entrypoint.sh /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/check-and-build.sh /usr/local/bin/entrypoint.sh
+COPY check-and-build.sh entrypoint.sh .github/scripts/node-release.sh /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/check-and-build.sh /usr/local/bin/entrypoint.sh /usr/local/bin/node-release.sh
 
 VOLUME ["/data"]
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/entrypoint.sh"]

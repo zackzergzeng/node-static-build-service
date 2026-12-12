@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline checks for the dormant public Node build workflow.
+# Offline checks for the public Node build workflow.
 # Does not compile Node.js, start GitHub Actions, or publish a release.
 set -euo pipefail
 
@@ -68,7 +68,7 @@ begin_case() {
   export PATH="${stub}:${orig_path}"
   export GH_BIN="${stub}/gh"
   export REPO_PRIVATE=false
-  unset GITHUB_TOKEN GH_TOKEN RELEASE_FIXTURE_DIR
+  unset GITHUB_TOKEN GH_TOKEN RELEASE_FIXTURE_DIR WITH_NPM
 }
 
 finish_case() {
@@ -87,12 +87,50 @@ write_release() {
 
 pack_asset() {
   local dir="$1" version="$2" payload="$3"
-  local name="node-${version}-linux-x64.tar.xz"
-  printf '%s' "$payload" > "${dir}/${name}"
+  local name="node-${version}-linux-x64"
+  local tree="${dir}/tree-${version}"
+  local root="${tree}/${name}"
+  rm -rf "${tree}"
+  mkdir -p "${root}/bin" "${root}/lib/node_modules/npm/bin"
+  printf '#!/usr/bin/env node\n' > "${root}/lib/node_modules/npm/bin/npm-cli.js"
+  printf '#!/usr/bin/env node\n' > "${root}/lib/node_modules/npm/bin/npx-cli.js"
+  printf '{}\n' > "${root}/lib/node_modules/npm/package.json"
+  printf 'npm license\n' > "${root}/lib/node_modules/npm/LICENSE"
+  printf 'node license\n' > "${root}/LICENSE"
+  printf 'npm license\n' > "${root}/LICENSE.npm"
+  printf '%s\n' "${payload}" > "${root}/NOTICE"
+  printf 'node\n' > "${root}/bin/node"
+  chmod 755 "${root}/bin/node" "${root}/lib/node_modules/npm/bin/"*-cli.js
+  ln -s ../lib/node_modules/npm/bin/npm-cli.js "${root}/bin/npm"
+  ln -s ../lib/node_modules/npm/bin/npx-cli.js "${root}/bin/npx"
+  tar -C "${tree}" -cJf "${dir}/${name}.tar.xz" "${name}"
   (
-    cd "$dir"
-    sha256sum "$name" > "${name}.sha256"
+    cd "${dir}"
+    sha256sum "${name}.tar.xz" > "${name}.tar.xz.sha256"
   )
+  jq -n \
+    --arg archive "${name}.tar.xz" \
+    --arg sha "$(awk 'NR==1 { print $1 }' "${dir}/${name}.tar.xz.sha256")" \
+    '{distribution:"full", archive:$archive, sha256:$sha, npm:true, npx:true,
+      licenses:["LICENSE","LICENSE.npm","NOTICE"]}' \
+    > "${dir}/${name}.tar.xz.manifest.json"
+  rm -rf "${tree}"
+}
+
+attest_full() {
+  local rel="$1" version="$2" sum="$3"
+  local tar="node-${version}-linux-x64.tar.xz"
+  local sha="${tar}.sha256"
+  local man="node-${version}-linux-x64.tar.xz.manifest.json"
+  write_release "$rel" "$version" 200 "$(jq -n --arg tar "$tar" --arg sum "sha256:$sum" \
+    '{assets:[{name:$tar,state:"uploaded",digest:$sum},{name:($tar+".sha256"),state:"uploaded"},
+              {name:($tar+".manifest.json"),state:"uploaded"}]}')"
+  mkdir -p "${rel}/files"
+  printf '%s  %s\n' "${sum}" "${tar}" > "${rel}/files/${sha}"
+  jq -n --arg archive "${tar}" --arg sha256 "${sum}" \
+    '{distribution:"full", archive:$archive, sha256:$sha256, npm:true, npx:true,
+      licenses:["LICENSE","LICENSE.npm","NOTICE"]}' \
+    > "${rel}/files/${man}"
 }
 
 run_plan() {
@@ -119,15 +157,16 @@ test_pins_stable_versions() {
   finish_case
 }
 
-test_present_tar_skips_even_without_sha() {
+test_verified_full_release_skips() {
   begin_case
   local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err"
+  local sum="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   mkdir -p "$rel"
-  write_release "$rel" v24.11.1 200 '{"assets":[{"name":"node-v24.11.1-linux-x64.tar.xz"}]}'
+  attest_full "$rel" v24.11.1 "$sum"
   export RELEASE_FIXTURE_DIR="$rel"
   run_plan --majors 24 --index "$index" >"$out" 2>"$err"
   [[ ! -s "$out" ]]
-  grep -qF "present: v24.11.1 already has node-v24.11.1-linux-x64.tar.xz" "$err"
+  grep -qF "present: v24.11.1 already has verified full node-v24.11.1-linux-x64.tar.xz" "$err"
   no_network
   finish_case
 }
@@ -293,6 +332,7 @@ test_publish_creates_without_overwrite_flag() {
   grep -qF "release upload node-v24.11.1" "$GH_LOG"
   grep -qF "node-v24.11.1-linux-x64.tar.xz" "$GH_LOG"
   grep -qF "node-v24.11.1-linux-x64.tar.xz.sha256" "$GH_LOG"
+  grep -qF "node-v24.11.1-linux-x64.tar.xz.manifest.json" "$GH_LOG"
   if grep -qF -- "--clobber" "$GH_LOG"; then
     finish_case
     return 1
@@ -312,11 +352,8 @@ test_publish_skips_existing_assets() {
   begin_case
   local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
   mkdir -p "$rel" "$assets"
-  write_release "$rel" v24.11.1 200 '{"assets":[
-    {"name":"node-v24.11.1-linux-x64.tar.xz"},
-    {"name":"node-v24.11.1-linux-x64.tar.xz.sha256"}
-  ]}'
   pack_asset "$assets" v24.11.1 "static-node"
+  attest_full "$rel" v24.11.1 "$(awk '{print $1}' "$assets/node-v24.11.1-linux-x64.tar.xz.sha256")"
   export RELEASE_FIXTURE_DIR="$rel"
   bash "$script" publish \
     --repo example/node-static-build-service \
@@ -330,25 +367,26 @@ test_publish_skips_existing_assets() {
 
 test_publish_partial_upload_and_missing_sha() {
   begin_case
-  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err" status=0
   mkdir -p "$rel" "$assets"
   write_release "$rel" v22.21.1 200 '{"assets":[{"name":"node-v22.21.1-linux-x64.tar.xz"}]}'
-  printf '%s' "static-node" > "${assets}/node-v22.21.1-linux-x64.tar.xz"
+  pack_asset "$assets" v22.21.1 "static-node"
+  rm -f "${assets}/node-v22.21.1-linux-x64.tar.xz.sha256"
   export RELEASE_FIXTURE_DIR="$rel"
   bash "$script" publish \
     --repo example/node-static-build-service \
     --version v22.21.1 \
-    --assets-dir "$assets" >"${case_dir}/out" 2>"$err"
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
   [[ ! -s "$GH_LOG" ]]
-  grep -qF "not overwriting" "$err"
-  grep -qF "WARNING: sha256 sidecar missing" "$err"
+  grep -qF "will not be overwritten" "$err"
   no_network
   finish_case
 }
 
 test_publish_uploads_only_missing_sha() {
   begin_case
-  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err" status=0
   mkdir -p "$rel" "$assets"
   write_release "$rel" v22.21.1 200 '{"assets":[{"name":"node-v22.21.1-linux-x64.tar.xz"}]}'
   pack_asset "$assets" v22.21.1 "static-node"
@@ -356,13 +394,10 @@ test_publish_uploads_only_missing_sha() {
   bash "$script" publish \
     --repo example/node-static-build-service \
     --version v22.21.1 \
-    --assets-dir "$assets" >"${case_dir}/out" 2>"$err"
-  grep -qF "release upload node-v22.21.1" "$GH_LOG"
-  grep -qF "node-v22.21.1-linux-x64.tar.xz.sha256" "$GH_LOG"
-  if grep -qE 'tar\.xz($| )' "$GH_LOG"; then
-    finish_case
-    return 1
-  fi
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  [[ ! -s "$GH_LOG" ]]
+  grep -qF "will not be overwritten" "$err"
   no_network
   finish_case
 }
@@ -503,14 +538,13 @@ if "--clobber" in text:
     raise SystemExit("workflow contains --clobber")
 if "secrets." in text:
     raise SystemExit("workflow references a stored secret")
-for line in text.splitlines():
-    stripped = line.strip()
-    if stripped.startswith(("push:", "pull_request:", "schedule:")):
-        raise SystemExit(f"forbidden trigger line: {stripped}")
-
 on = doc["on"]
-if list(on) != ["workflow_dispatch"]:
+if set(on) != {"workflow_dispatch", "schedule", "push", "pull_request"}:
     raise SystemExit(f"triggers are {list(on)}")
+if on["push"] != {"branches": ["main"], "paths": [".github/workflows/build-node.yml"]}:
+    raise SystemExit("push release checks should run only when main receives the workflow")
+if on["schedule"] != [{"cron": "15 4 * * *"}]:
+    raise SystemExit(f"unexpected schedule: {on['schedule']}")
 major = on["workflow_dispatch"]["inputs"]["major"]
 if major["default"] != "all":
     raise SystemExit("major default is not all")
@@ -519,12 +553,19 @@ if major["options"] != ["all", "22", "24", "26"]:
 
 if doc["permissions"] != {}:
     raise SystemExit(f"workflow permissions are {doc['permissions']}")
-if str(doc["concurrency"]["cancel-in-progress"]).lower() != "false":
-    raise SystemExit("concurrency cancels in progress")
+if doc["concurrency"]["cancel-in-progress"] != "${{ github.event_name == 'pull_request' }}":
+    raise SystemExit("only superseded PR verification runs may be canceled")
 if "github.repository" not in doc["concurrency"]["group"]:
     raise SystemExit("concurrency group is not per repository")
 
 jobs = doc["jobs"]
+if "github.event.pull_request.head.repo.full_name == github.repository" not in jobs["plan"]["if"]:
+    raise SystemExit("the PR verification job must only run for same-repository changes")
+if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
+    raise SystemExit("PR verification may not publish")
+resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
+if "'v26.13.1'" not in resolve["env"]["NODE_VERSION"]:
+    raise SystemExit("PR regression build must use the original failing Node version")
 if list(jobs) != ["plan", "compile", "release"]:
     raise SystemExit(f"jobs are {list(jobs)}")
 
@@ -552,6 +593,10 @@ if "github.event.repository.private == false" not in jobs["compile"]["if"]:
     raise SystemExit("compile is missing the public guard")
 if "github.event.repository.private == false" not in jobs["release"]["if"]:
     raise SystemExit("release is missing the public guard")
+if "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)" not in jobs["release"]["if"]:
+    raise SystemExit("release is missing the default branch guard")
+if "!inputs.node_version" not in jobs["release"]["if"]:
+    raise SystemExit("pinned regression builds may publish")
 
 for job in jobs.values():
     for step in job["steps"]:
@@ -602,6 +647,14 @@ if "docker" in release_run:
     raise SystemExit("release job starts docker")
 if "fromJson(needs.plan.outputs.versions)" not in text:
     raise SystemExit("compile does not pin the planned versions")
+if "WITHOUT_NPM=0" not in docker_block or "WITHOUT_COREPACK=0" not in docker_block:
+    raise SystemExit("workflow does not pin the canonical full build")
+if "node-${NODE_VERSION}-linux-x64.tar.xz" not in compile_run:
+    raise SystemExit("compile does not use the canonical archive name")
+if "linux-x64-full" in text or "linux-x64-local" in text:
+    raise SystemExit("workflow offers a non-canonical asset name")
+if ".manifest.json" not in compile_run:
+    raise SystemExit("compile does not keep the full-distribution manifest")
 if "--latest=false" not in open(script, encoding="utf-8").read():
     raise SystemExit("publish script dropped --latest=false")
 print("workflow shape ok")
@@ -612,8 +665,94 @@ test_node_version_pin_still_exists() {
   grep -q 'NODE_VERSION' "${root}/check-and-build.sh"
 }
 
+test_old_asset_requires_manual_migration() {
+  begin_case
+  local rel="${case_dir}/rel" out="${case_dir}/out" err="${case_dir}/err" status=0
+  mkdir -p "$rel"
+  write_release "$rel" v24.11.1 200 '{"assets":[{"name":"node-v24.11.1-linux-x64.tar.xz"}]}'
+  export RELEASE_FIXTURE_DIR="$rel"
+  run_plan --majors 24 --index "$index" >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  [[ ! -s "$out" ]]
+  grep -qF "existing node-v24.11.1-linux-x64.tar.xz is not a verified full distribution and will not be overwritten" "$err"
+  no_network
+  finish_case
+}
+
+test_configure_args_follow_upstream_help() {
+  begin_case
+  local out="${case_dir}/out" err="${case_dir}/err" status=0
+  local build="${root}/check-and-build.sh"
+  local old_help new_help
+  old_help=$'  --without-npm    do not install npm\n  --without-corepack    do not install the bundled Corepack\n'
+  new_help=$'  --without-npm    do not install npm\n  --with-corepack    do install the bundled Corepack\n'
+  printf '%s' "$old_help" | WITHOUT_NPM=0 WITHOUT_COREPACK=0 bash "$build" --select-configure-args >"$out"
+  [[ "$(cat "$out")" == $'--enable-static\n--fully-static' ]]
+  printf '%s' "$old_help" | WITHOUT_COREPACK=1 bash "$build" --select-configure-args >"$out"
+  [[ "$(cat "$out")" == $'--enable-static\n--fully-static\n--without-corepack' ]]
+  printf '%s' "$old_help" | WITHOUT_NPM=1 bash "$build" --select-configure-args >"$out"
+  [[ "$(cat "$out")" == $'--enable-static\n--fully-static\n--without-npm' ]]
+  printf '%s' "$new_help" | WITHOUT_COREPACK=1 bash "$build" --select-configure-args >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "WITHOUT_COREPACK=1 is not supported" "$err"
+  [[ "$(WITHOUT_NPM=0 WITHOUT_COREPACK=0 bash "$build" --print-distribution)" == "canonical" ]]
+  [[ "$(WITHOUT_NPM=1 bash "$build" --print-distribution)" == "local" ]]
+  [[ "$(WITHOUT_COREPACK=1 bash "$build" --print-distribution)" == "local" ]]
+  status=0
+  WITH_NPM=0 bash "$build" --print-distribution >"$out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "WITH_NPM is not supported" "$err"
+  finish_case
+}
+
+test_package_layout_smoke() {
+  begin_case
+  local pkg="${case_dir}/pkg" err="${case_dir}/err" status=0
+  mkdir -p "${pkg}/bin" "${pkg}/lib/node_modules/npm/bin"
+  printf '#!/usr/bin/env node\n' > "${pkg}/lib/node_modules/npm/bin/npm-cli.js"
+  printf '#!/usr/bin/env node\n' > "${pkg}/lib/node_modules/npm/bin/npx-cli.js"
+  printf '{}\n' > "${pkg}/lib/node_modules/npm/package.json"
+  printf 'npm license\n' > "${pkg}/lib/node_modules/npm/LICENSE"
+  printf 'node license\n' > "${pkg}/LICENSE"
+  printf 'npm license\n' > "${pkg}/LICENSE.npm"
+  printf 'notice\n' > "${pkg}/NOTICE"
+  printf '#!/bin/sh\n' > "${pkg}/bin/node"
+  chmod 755 "${pkg}/bin/node"
+  ln -s ../lib/node_modules/npm/bin/npm-cli.js "${pkg}/bin/npm"
+  ln -s ../lib/node_modules/npm/bin/npx-cli.js "${pkg}/bin/npx"
+  DATA_DIR="${case_dir}/data" WITHOUT_NPM=0 \
+    bash "${root}/check-and-build.sh" --check-package-layout "${pkg}" \
+    >"${case_dir}/out" 2>"$err"
+  rm -f "${pkg}/LICENSE.npm"
+  DATA_DIR="${case_dir}/data" WITHOUT_NPM=0 \
+    bash "${root}/check-and-build.sh" --check-package-layout "${pkg}" \
+    >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "missing LICENSE.npm" "$err" "${case_dir}/out"
+  grep -qF "will not be reused" "$err" "${case_dir}/out"
+  finish_case
+}
+
+test_incomplete_full_archive_is_not_published() {
+  begin_case
+  local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err" status=0
+  mkdir -p "$rel" "$assets"
+  write_release "$rel" v24.11.1 404 '{}'
+  printf 'not a package\n' > "${assets}/node-v24.11.1-linux-x64.tar.xz"
+  export RELEASE_FIXTURE_DIR="$rel"
+  bash "$script" publish \
+    --repo example/node-static-build-service \
+    --version v24.11.1 \
+    --assets-dir "$assets" >"${case_dir}/out" 2>"$err" || status=$?
+  [[ "$status" -ne 0 ]]
+  grep -qF "full archive is not a readable tar.xz" "$err"
+  [[ ! -s "$GH_LOG" ]]
+  no_network
+  finish_case
+}
+
 ok "pins stable full versions and ignores rc, non-src, and arm64 assets" test_pins_stable_versions
-ok "existing tar.xz skips a rebuild when the sha sidecar is absent" test_present_tar_skips_even_without_sha
+ok "a verified full release is not built again" test_verified_full_release_skips
 ok "a major that is not in the index is skipped" test_missing_major_skips
 ok "a major that only has a release candidate is skipped" test_rc_only_major_skips
 ok "a private repository skips planning without network" test_private_skips_without_network
@@ -627,16 +766,20 @@ ok "an index download failure names the network and leaks no token" test_index_d
 ok "a missing offline fixture is not treated as HTTP 404" test_missing_fixture_is_not_a_404
 ok "a missing release is created without an overwrite flag" test_publish_creates_without_overwrite_flag
 ok "assets that already exist are not uploaded again" test_publish_skips_existing_assets
-ok "a partial release tolerates a missing sha256 sidecar" test_publish_partial_upload_and_missing_sha
-ok "only the missing sha256 is uploaded when the tarball exists" test_publish_uploads_only_missing_sha
+ok "an existing tar without a manifest is not given one" test_publish_partial_upload_and_missing_sha
+ok "an existing tar is not attested by a later checksum upload" test_publish_uploads_only_missing_sha
 ok "an already produced signature is uploaded" test_publish_includes_existing_signature
 ok "a checksum mismatch stops before GitHub is called" test_publish_checksum_mismatch_before_github
 ok "a missing local tarball does not create a release" test_publish_missing_tarball_does_not_create
 ok "publish refuses a private repository" test_publish_private_refuses
 ok "publish without a token does not call GitHub" test_publish_live_without_token_does_not_call_github
 ok "a failed release lookup does not create a release" test_publish_lookup_failure_does_not_create
-ok "workflow file is manual, public-gated, and split by permission" test_workflow_shape
+ok "scheduled and manual builds publish only on the public default branch" test_workflow_shape
 ok "check-and-build.sh still accepts a pinned NODE_VERSION" test_node_version_pin_still_exists
+ok "an existing canonical tar without a manifest is not overwritten" test_old_asset_requires_manual_migration
+ok "configure exclusions are explicit and Node 26 rejects WITHOUT_COREPACK" test_configure_args_follow_upstream_help
+ok "packaged npm layout resolves this bin/node and rejects a missing license" test_package_layout_smoke
+ok "a full archive without the npm tree is not published" test_incomplete_full_archive_is_not_published
 
 if [[ "$fail" -ne 0 ]]; then
   say "${fail} check(s) failed"

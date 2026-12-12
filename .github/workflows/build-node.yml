@@ -1,19 +1,20 @@
-# Manual build of fully static Node.js binaries for a public repository.
-#
-# The only trigger is workflow_dispatch. Push, pull request, and schedule are
-# absent on purpose. Changing the repository from private to public does not
-# start a run; somebody has to run this workflow again after it is public.
-#
-# While repository.private is true, the plan job records a skip. Compile and
-# publish do not run. The compile container is not given GH_TOKEN or
-# GITHUB_TOKEN. The release job is the only job with contents: write, and it
-# uses the per-run GITHUB_TOKEN. No personal access token is involved.
-
 name: Build static Node.js
 
-run-name: Build static Node.js (${{ inputs.major || 'all' }})
+run-name: Build static Node.js (${{ github.event_name == 'pull_request' && 'PR verification' || inputs.node_version || inputs.major || 'all' }})
 
 on:
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - 'check-and-build.sh'
+      - 'entrypoint.sh'
+      - '.github/scripts/node-release.sh'
+      - '.github/workflows/build-node.yml'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-node.yml']
+  schedule:
+    - cron: '15 4 * * *'
   workflow_dispatch:
     inputs:
       major:
@@ -28,12 +29,16 @@ on:
           - "22"
           - "24"
           - "26"
+      node_version:
+        description: Exact version for an artifact-only regression build (e.g. v26.13.1)
+        type: string
+        required: false
 
 permissions: {}
 
 concurrency:
-  group: build-node-${{ github.repository }}
-  cancel-in-progress: false
+  group: build-node-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -42,6 +47,7 @@ defaults:
 jobs:
   plan:
     name: Plan pinned versions
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -61,14 +67,14 @@ jobs:
         env:
           # Boolean false becomes an empty environment value. Force the strings.
           REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
-          MAJOR_INPUT: ${{ inputs.major }}
+          MAJOR_INPUT: ${{ inputs.major || 'all' }}
+          NODE_VERSION: ${{ github.event_name == 'pull_request' && 'v26.13.1' || inputs.node_version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ "$REPO_PRIVATE" == "true" ]]; then
             echo "This repository is private. Version lookup, build, and publish are skipped."
-            echo "Changing the repository to public does not start this workflow."
-            echo "After it is public, run this workflow again from the Actions tab."
             {
               echo "has_work=false"
               echo "versions=[]"
@@ -88,9 +94,20 @@ jobs:
               ;;
           esac
           list="${RUNNER_TEMP}/node-versions.txt"
-          bash .github/scripts/node-release.sh plan \
-            --majors "$majors" \
-            --repo "$GITHUB_REPOSITORY" > "$list"
+          if [[ -n "$NODE_VERSION" ]]; then
+            if [[ ! "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] ||
+               [[ "$MAJOR_INPUT" != all && "$NODE_VERSION" != "v${MAJOR_INPUT}."* ]]; then
+              echo "node_version must be a stable vX.Y.Z in the selected major." >&2
+              exit 1
+            fi
+            echo "$NODE_VERSION" > "$list"
+          else
+            args=(--majors "$majors" --repo "$GITHUB_REPOSITORY")
+            if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+              args+=(--build-only)
+            fi
+            bash .github/scripts/node-release.sh plan "${args[@]}" > "$list"
+          fi
           json="$(jq -Rsc 'split("\n") | map(select(length > 0))' "$list")"
           if [[ "$json" == "[]" ]]; then
             echo "No missing linux-x64 assets to build."
@@ -163,25 +180,53 @@ jobs:
           docker build -t node-static-build-service .
           docker run --rm \
             -e NODE_VERSION \
+            -e WITHOUT_NPM=0 \
+            -e WITHOUT_COREPACK=0 \
             -e TZ=UTC \
             -v "${data}:/data" \
             node-static-build-service \
             check-and-build.sh
           tar_path="${data}/output/node-${NODE_VERSION}-linux-x64.tar.xz"
           sha_path="${tar_path}.sha256"
+          manifest_path="${tar_path}.manifest.json"
           asc_path="${tar_path}.asc"
-          if [[ ! -s "$tar_path" || ! -s "$sha_path" ]]; then
-            echo "compile did not produce the tar.xz and sha256 sidecar" >&2
+          if [[ ! -s "$tar_path" || ! -s "$sha_path" || ! -s "$manifest_path" ]]; then
+            echo "compile did not produce the tar.xz, sha256, and full-distribution manifest" >&2
             exit 1
           fi
           stage="${RUNNER_TEMP:?}/node-artifact"
           rm -rf "$stage"
           mkdir -p "$stage"
-          cp "$tar_path" "$sha_path" "$stage/"
+          cp "$tar_path" "$sha_path" "$manifest_path" "$stage/"
           if [[ -s "$asc_path" ]]; then
             cp "$asc_path" "$stage/"
           fi
           echo "stage=${stage}" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test the extracted release archive
+        env:
+          NODE_VERSION: ${{ matrix.version }}
+          STAGE: ${{ steps.built.outputs.stage }}
+        run: |
+          set -euo pipefail
+          cd "$STAGE"
+          package="node-${NODE_VERSION}-linux-x64"
+          sha256sum -c "${package}.tar.xz.sha256"
+          smoke="$(mktemp -d)"
+          tar -xJf "${package}.tar.xz" -C "$smoke"
+          root="$smoke/$package"
+          DATA_DIR="$smoke/data" bash "$GITHUB_WORKSPACE/check-and-build.sh" --check-package-layout "$root"
+          export PATH="$root/bin:/usr/bin:/bin"
+          [[ "$(node --version)" == "$NODE_VERSION" ]]
+          expected_npm="$(jq -er .version "$root/lib/node_modules/npm/package.json")"
+          [[ "$(npm --version)" == "$expected_npm" ]]
+          [[ "$(npx --version)" == "$expected_npm" ]]
+          readelf -lW "$root/bin/node" > "$smoke/program-headers"
+          readelf -dW "$root/bin/node" > "$smoke/dynamic-section"
+          if grep -qw INTERP "$smoke/program-headers" || grep -q '(NEEDED)' "$smoke/dynamic-section"; then
+            echo "Packaged node has a dynamic interpreter or shared library dependency." >&2
+            exit 1
+          fi
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
@@ -205,6 +250,9 @@ jobs:
     needs: [plan, compile]
     if: >-
       !cancelled() &&
+      github.event_name != 'pull_request' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      !inputs.node_version &&
       needs.plan.result == 'success' &&
       github.event.repository.private == false &&
       needs.plan.outputs.has_work == 'true' &&

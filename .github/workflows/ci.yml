@@ -19,6 +19,13 @@ jobs:
         uses: hadolint/hadolint-action@v3.1.0
         with:
           dockerfile: Dockerfile
+      - name: Offline workflow and release recovery tests
+        run: |
+          sudo apt-get install -y python3-yaml
+          export PATH="/usr/bin:/bin:$PATH"
+          bash tests/offline-build-workflow.sh
+          bash tests/release-recovery.sh
+          bash tests/build-options.sh
 
   image:
     name: Docker build smoke test

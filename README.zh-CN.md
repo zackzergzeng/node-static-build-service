@@ -91,7 +91,11 @@ docker rm -f node-static-build && docker rmi node-static-build-service
 
 ```
 output/node-v24.22.3-linux-x64/bin/node
+output/node-v24.22.3-linux-x64/bin/npm      # 指向随包的 npm
+output/node-v24.22.3-linux-x64/bin/npx
+output/node-v24.22.3-linux-x64/lib/node_modules/npm/
 output/node-v24.22.3-linux-x64/LICENSE
+output/node-v24.22.3-linux-x64/LICENSE.npm
 output/node-v24.22.3-linux-x64/NOTICE
 output/node-v24.22.3-linux-x64.tar.xz
 output/node-v24.22.3-linux-x64.tar.xz.sha256
@@ -101,8 +105,26 @@ logs/build-node-v24.22.3-linux-x64.log
 work/
 ```
 
-开启 `WITH_NPM=1` 时，目录名会带 `-npm` 后缀，包内还有 `LICENSE.npm` 和
-`lib/node_modules/npm/`。
+默认包名就是 `node-vX.Y.Z-linux-x64.tar.xz`（arm 为 `linux-arm64`），内容是
+静态 `node` 加上这份 Node 自带的 npm 和 npx。`WITHOUT_NPM=1` 或
+`WITHOUT_COREPACK=1` 会写成同名的 `-local` 目录，只留在本机，不会当作
+规范 Release 资产上传。旧的本地目录如果叫这个规范名、但里面没有 npm、npx
+和许可证文件，会被拒绝。删掉那个目录再编。不会拿它冒充完整包。
+
+`bin/npm` 和 `bin/npx` 是 JavaScript 脚本的符号链接，shebang 为
+`#!/usr/bin/env node`，不是静态 ELF。把这个 `bin` 目录放在 `PATH` 最前面，
+否则 `env` 会找到宿主机上的另一个 `node`：
+
+```sh
+export PATH="/opt/node-v24.22.3-linux-x64/bin:$PATH"
+```
+
+默认不传 `--without-corepack`，也不传 `--with-corepack`。22 和 24 因此保持
+上游自己的 Corepack 默认值；26 只有显式 `--with-corepack` 才会装 Corepack，
+本构建不传它，也不会下载 yarn 或 pnpm。`WITHOUT_COREPACK=1` 只在该版本的
+configure 仍有 `--without-corepack` 时有效，26 会直接失败。镜像不安装 Rust，
+因此不包含 TC39 Temporal JavaScript API。这和 Temporal 服务不是一回事。
+完全静态的 `node` 仍然不能加载 native addon。
 
 校验并解包：
 
@@ -110,7 +132,7 @@ work/
 sha256sum -c node-v24.22.3-linux-x64.tar.xz.sha256   # macOS 用 shasum -a 256 -c
 tar -xJf node-v24.22.3-linux-x64.tar.xz
 file node-v24.22.3-linux-x64/bin/node   # 应显示 statically linked
-ls node-v24.22.3-linux-x64/LICENSE node-v24.22.3-linux-x64/NOTICE
+ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE
 ```
 
 ## 分发产物
@@ -122,10 +144,13 @@ ls node-v24.22.3-linux-x64/LICENSE node-v24.22.3-linux-x64/NOTICE
 `GITHUB_TOKEN`）里。使用[细粒度个人访问令牌](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)，
 对该仓库授予 **Contents: Read and write**。不要把令牌提交进仓库。
 
-打包成功后，脚本如有需要会创建一个名为 `node-v<version>` 的 Release（例如
-`node-v24.22.3`），再上传 `.tar.xz`、`.sha256` 以及（如已签名）`.asc`。
-x64 和 arm64 构建机会把各自的产物追加到同一个 Release。已存在的同名资产
-会被跳过，不会覆盖（调用 `gh release upload` 时不加 `--clobber`）。
+脚本按需创建 `node-v<version>` Release，上传压缩包、SHA-256 校验文件、完整包
+manifest 和已有的分离签名。x64 和 arm64 构建机可将各自的包追加到同一个 Release。
+
+发布中断后重跑，脚本会核对 GitHub 记录的压缩包 SHA-256 与已有校验文件、manifest。
+如果包已上传但附属文件缺失，脚本会先确认该摘要对应的压缩包包含完整的 Node 和
+npm 目录，再补传缺少的文件。无法取得摘要、包结构不完整或已有元数据冲突时，
+任务会报错，并保留原有资产。
 
 这些标签有意与项目自身的版本标签（例如 `0.1.0`）分开。创建时带
 `--latest=false`，避免 Node 产物变成仓库的 "Latest" Release。
@@ -156,43 +181,44 @@ gpg --verify node-v24.22.3-linux-x64.tar.xz.asc node-v24.22.3-linux-x64.tar.xz
 
 请把公钥放在同一个仓库（例如 README 或 Release 说明）里，方便使用者验签。
 
-## GitHub 托管构建（手动，休眠）
+## GitHub 托管构建
 
-`.github/workflows/build-node.yml` 是给将来**公开**仓库准备的手动工作流。
-它还没有被执行过，没有可以引用的编译或发布时间。
+工作流合入公开仓库默认分支后，GitHub Actions 每天 UTC 04:15（北京时间 12:15）
+检查 Node.js 22、24、26。每次推送到 `main` 的改动包含
+`.github/workflows/build-node.yml` 时也会启动检查，包括引入该工作流的首次合并。
+工作流从 Node.js 发行索引为每个主版本选择最新稳定源码，
+编译缺少的 Linux x64 包，发布到对应的 `node-vX.Y.Z` Release。已发布且校验完整的包
+会跳过。定时任务跟踪各主版本的最新版本，不回填历史补丁版本。
 
-唯一的触发方式是 `workflow_dispatch`。push、pull request 和定时任务都不会
-启动它。把仓库改成公开也不会启动它。仓库公开之后，需要手动运行：
-**Actions → Build static Node.js → Run workflow**。
+同一公开仓库内的 PR 如果改到了镜像、构建脚本或托管构建工作流，会为 Linux x64
+完整编译固定版本 `v26.13.1`。编译作业只有仓库读权限，解压并验证成品后上传
+Actions artifact，发布作业会跳过。
 
-仓库仍是私有（`repository.private` 为 true）时，手动运行会跳过版本解析、
-编译和发布。plan 作业仍会启动，只为了在日志里写明跳过原因；编译和发布作业
-不会启动。按 GitHub 文档，公开仓库使用标准托管 runner 不收费，私有仓库会计入
-账户的 Actions 分钟数。跳过编译和发布的是这个私有仓库守卫，不是另一套计费开关。
+在 **Actions → Build static Node.js → Run workflow** 选择分支和 `major`
+（`22`、`24`、`26` 或 `all`）。
 
-输入 `major` 默认是 `all`。运行时读取
-<https://nodejs.org/dist/index.json>，按与 `check-and-build.sh` 相同的规则
-（`v主版本.次版本.修订号`，且文件列表包含 `src`）为 22、24、26 各选最新稳定
-源码版本。选中的完整版本号会通过已有的 `NODE_VERSION` 固定在这一次运行里。
-想先试一条线，把 `major` 选成 `22`、`24` 或 `26`。某个主版本还没有稳定源码时，
-这一条会被跳过。`node-vX.Y.Z` 这个 Release 上如果已经有
-`node-vX.Y.Z-linux-x64.tar.xz`，就不会重编。旁边缺少 `.sha256` 不会单独触发重编。
+| 运行方式 | 结果 |
+| --- | --- |
+| 默认分支，`node_version` 留空 | 检查缺包并向 Release 发布构建成功的包。 |
+| 其他分支或标签 | 编译验证，产物放在本次 Actions 的 artifact。 |
+| 任意分支，填写 `node_version`，如 `v26.13.1` | 即使该版本已经发布，也重新编译并生成 artifact，只用于验证。 |
 
-构建使用 `ubuntu-latest`（Linux x64）和本仓库的 Alpine 镜像。编译作业只有
-仓库读权限，容器里没有 `GH_TOKEN` 或 `GITHUB_TOKEN`。上游签名和 SHA-256
-校验、静态链接检查、`LICENSE` / `NOTICE` 打包仍由 `check-and-build.sh` 完成。
-发布作业的权限是 `contents: write`，使用本次运行自带的 `GITHUB_TOKEN`。
-不需要个人访问令牌，也不新增签名密钥。只有构建已经产出 `.tar.xz.asc` 时才会一并上传。
+在本地检出的 PR 分支上，下面的命令可以手动复测 Node 26。
 
-Release 标签形如 `node-v24.11.1`，与项目自身的 `0.1.0` 这类标签分开，创建时带
-`--latest=false`。调用 `gh release upload` 时不加 `--clobber`，已有同名资产
-（包括此前只上传了一部分的情况）不会被覆盖。每个编译作业的超时是 300 分钟，
-低于托管 runner 的 6 小时上限。三个主版本是独立作业，不共用这一次超时。
-`.tar.xz` 和 `.sha256` 以保留 1 天的 Actions artifact 交给发布作业。对外下载
-以 GitHub Release 为准。
+```sh
+gh workflow run build-node.yml --ref "$(git branch --show-current)" \
+  -f major=26 -f node_version=v26.13.1
+```
 
-`tests/offline-build-workflow.sh` 用本地夹具检查这些判断。它不编译 Node.js，
-不访问 GitHub，也不创建 Release。
+Alpine 容器编译静态 `node`，打包内置 npm、npx 及许可证。Ubuntu x64 runner
+随后检查压缩包的 SHA-256，解压后运行包里的 `node`、`npm`、`npx`，并检查
+ELF 是否包含动态解释器或依赖的共享库。压缩包、校验文件及 manifest 作为
+Actions artifact 保留 1 天；正式发布的文件可在对应版本的 Release 下载。
+
+每个版本有独立的编译作业，超时为 300 分钟，只有仓库读权限。发布作业使用
+本次运行的 `GITHUB_TOKEN` 和 `contents: write` 权限，保留已有资产。私有仓库
+跳过版本查询、编译与发布。GitHub 托管任务生成 Linux x64 包，Linux arm64
+可在 ARM64 主机上本地编译。
 
 ### 如何获取构建
 
@@ -236,29 +262,19 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 或者 `docker run` 时加 `--security-opt seccomp=unconfined`。Dockerfile 没有使用
 `--platform`、多阶段构建、BuildKit 等新特性，老版本 docker 也能构建镜像。
 
-## 测试情况
+## 查看测试和发布结果
 
-这是一份尚未正式发布的公开草稿。
+按提交查验对应的记录：
 
-**已覆盖**（在 bubblewrap 拉起的 Alpine rootfs 里，不是真实 Docker 守护进程）：
-`--check`、GPG 验签、`configure` 及开始编译、失败清理、拒绝动态链接的二进制。
-
-**离线已覆盖**（不编译 Node.js）：`tests/offline-build-workflow.sh` 检查版本固定、
-私有仓库守卫、缺失 Release 的判断，以及 `build-node.yml` 的结构。
-
-**尚未测试：** `.github/workflows/build-node.yml` 的真实运行（没有测量过编译或发布）、
-真实的 `docker build` / `docker run`、完整编译、arm64、
-`OPENSSL_VERSION`、`WITH_NPM=1`、真实 webhook、GitHub Release 发布、
-`SIGN_KEY_ID` 签名，以及在完整编译产物中打包 `LICENSE` / `NOTICE`。
-
-本仓库的 CI 只跑 ShellCheck、Hadolint 和一次 `docker build` 冒烟（验证镜像能构建、
-`--help` 能运行），**不会**完整编译 Node.js。
+- **CI** 运行 ShellCheck、Hadolint、构建选项及发布恢复的离线测试。镜像作业构建 Dockerfile 并启动容器执行 `--help`。[CI 运行记录](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
+- **Build static Node.js** 列出每个 Linux x64 编译作业选定的 Node 版本。打开编译作业可查看压缩包解压后的运行结果和 Actions artifact。[构建记录](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
+- **Releases** 列出实际发布的版本及其压缩包、校验文件和 manifest。[发布文件](https://github.com/zackzergzeng/node-static-build-service/releases)
 
 ## 许可证
 
 本仓库中的脚本、Dockerfile 和文档使用 MIT License，见 [LICENSE](LICENSE)。
 
-本项目本身不分发 Node.js、OpenSSL、npm 或 Alpine 软件包。若你分发本工具编出的
+源码树提供构建服务，Release 压缩包包含 Node.js、npm 和上游许可声明。若你分发本工具编出的
 静态 `node`，或公开发布预构建的服务镜像，需要自行遵守相应上游许可证。每个
 产物包已包含 Node.js 的 `LICENSE` 和一份 `NOTICE`（开启 npm 时还有
 `LICENSE.npm`）。更完整的说明见英文 README 的 License 一节。

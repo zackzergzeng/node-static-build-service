@@ -29,15 +29,22 @@ token=""
 tmp=""
 rel_status=""
 rel_body=""
+arch=x64
+notes_file=""
+uploaded=0
 
 usage() {
   cat <<'USAGE'
 Usage:
-  node-release.sh plan --repo owner/name --majors 22,24,26 [--index FILE]
+  node-release.sh plan --repo owner/name --majors 22,24,26 [--index FILE] [--build-only]
   node-release.sh publish --repo owner/name --version vX.Y.Z --assets-dir DIR
+                          [--self-hosted --arch x64|arm64 --notes-file FILE]
 
-plan prints full versions that still need node-<version>-linux-x64.tar.xz.
-publish uploads that archive, its .sha256, and an optional .asc.
+plan prints versions whose canonical node-<version>-linux-x64.tar.xz is
+missing or needs its metadata completed. An unverified existing archive is
+never overwritten. --build-only resolves versions without checking releases.
+publish uploads that archive, its .sha256, its .manifest.json, and an
+optional .asc.
 
 Environment:
   REPO_PRIVATE=false     Required. true skips plan and blocks publish.
@@ -171,15 +178,139 @@ load_release() {
   classify_status "$looked_up"
 }
 
+require_full_archive() {
+  # Read members without unpacking or executing a binary for another architecture.
+  python3 - "$1" "${canon_tar%.tar.xz}" <<'PY' || die "full archive is not a readable tar.xz with the required package layout: $1"
+import sys
+import tarfile
+
+archive, root = sys.argv[1:]
+required = {
+    "bin/node", "bin/npm", "bin/npx", "LICENSE", "LICENSE.npm", "NOTICE",
+    "lib/node_modules/npm/package.json", "lib/node_modules/npm/LICENSE",
+    "lib/node_modules/npm/bin/npm-cli.js", "lib/node_modules/npm/bin/npx-cli.js",
+}
+with tarfile.open(archive, "r|xz") as package:
+    for entry in package:
+        name = entry.name.removeprefix("./").removeprefix(root + "/")
+        if not entry.name.removeprefix("./").startswith(root + "/") or name not in required:
+            continue
+        if name in ("bin/npm", "bin/npx"):
+            target = "../lib/node_modules/npm/bin/" + name[4:] + "-cli.js"
+            valid = entry.issym() and entry.linkname == target
+        else:
+            valid = entry.isfile() and entry.size > 0
+            if name == "bin/node":
+                valid = valid and entry.mode & 0o111
+        if not valid:
+            sys.exit("invalid member: " + entry.name)
+        required.remove(name)
+if required:
+    sys.exit("missing archive members: " + ", ".join(sorted(required)))
+PY
+}
+
+canonical_names() {
+  local version="$1"
+  canon_tar="node-${version}-linux-${arch}.tar.xz"
+  canon_sha="${canon_tar}.sha256"
+  canon_manifest="${canon_tar}.manifest.json"
+}
+
+read_asset() {
+  local name="$1" dest="$2" id=""
+  if [[ -n "${RELEASE_FIXTURE_DIR:-}" ]]; then
+    [[ -f "${RELEASE_FIXTURE_DIR}/files/${name}" ]] ||
+      die "existing ${canon_tar} is not a verified full distribution and will not be overwritten (missing ${name})"
+    cp "${RELEASE_FIXTURE_DIR}/files/${name}" "${dest}"
+    return
+  fi
+  id="$(jq -r --arg n "${name}" '.assets[] | select(.name == $n) | .id' "${rel_body}")"
+  [[ "${id}" =~ ^[0-9]+$ ]] ||
+    die "existing ${canon_tar} is not a verified full distribution and will not be overwritten (no id for ${name})"
+  curl --silent --show-error --location --fail \
+    --retry 2 --connect-timeout 30 --max-time 600 \
+    -H "Accept: application/octet-stream" \
+    -H "@${tmp}/auth-header" \
+    -o "${dest}" \
+    "https://api.github.com/repos/${repo}/releases/assets/${id}" ||
+    die "existing ${canon_tar} is not a verified full distribution and will not be overwritten (could not read ${name})"
+}
+
+conflict() {
+  die "existing ${canon_tar} is not a verified full distribution and will not be overwritten ($*)"
+}
+
+file_sha() {
+  sha256sum < "$1" | awk '{print $1}'
+}
+
 asset_present() {
-  local name="$1"
-  local result="" rc=0
-  set +e
-  result="$(jq -r --arg n "$name" '[(.assets // [])[].name] | if index($n) then "yes" else "no" end' "$rel_body")"
-  rc=$?
-  set -e
-  [[ "$rc" -eq 0 ]] || die "could not read release assets for ${tag} (not a missing release)"
-  [[ "$result" == "yes" ]]
+  [[ "$rel_status" == 200 ]] &&
+    jq -e --arg n "$1" 'any(.assets[]?; .name == $n)' "$rel_body" >/dev/null
+}
+
+asset_digest() {
+  jq -er --arg n "$1" '.assets[] | select(.name == $n and .state == "uploaded") |
+    .digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' "$rel_body"
+}
+
+check_metadata() {
+  local name="$1" file="$2" hash="$3"
+  if [[ "$name" == "$canon_sha" ]]; then
+    awk -v hash="$hash" -v name="$canon_tar" '
+      NR == 1 { ok = tolower(substr($0, 1, 64)) == hash && substr($0, 65) == "  " name }
+      END { exit !(NR == 1 && ok) }
+    ' "$file"
+  else
+    jq -se --arg archive "$canon_tar" --arg hash "$hash" '
+      length == 1 and (.[0] | .distribution == "full" and .archive == $archive and
+        (.sha256 | ascii_downcase) == $hash and .npm == true and .npx == true)
+    ' "$file" >/dev/null
+  fi
+}
+
+# Bind every existing sidecar to the archive digest. A missing sidecar may
+# be repaired only after verifying the contents of those exact archive bytes.
+inspect_remote() {
+  local local_hash="${1:-}" name
+  remote_hash=""
+  missing_metadata=0
+  if asset_present "$canon_tar"; then
+    remote_hash="$(asset_digest "$canon_tar")" || conflict "missing GitHub archive digest"
+  fi
+  for name in "$canon_sha" "$canon_manifest"; do
+    if asset_present "$name"; then
+      read_asset "$name" "$tmp/$name"
+      if [[ -n "${remote_hash:-$local_hash}" ]]; then
+        check_metadata "$name" "$tmp/$name" "${remote_hash:-$local_hash}" ||
+          conflict "checksum mismatch or invalid ${name}"
+      fi
+    else
+      missing_metadata=1
+    fi
+  done
+  if [[ -n "$remote_hash" && "$missing_metadata" == 1 && "$remote_hash" != "$local_hash" ]]; then
+    read_asset "$canon_tar" "$tmp/remote.tar.xz"
+    [[ "$(file_sha "$tmp/remote.tar.xz")" == "$remote_hash" ]] || conflict "GitHub archive digest mismatch"
+    require_full_archive "$tmp/remote.tar.xz"
+  fi
+}
+
+canonical_release_state() {
+  local version="$1"
+  canonical_names "$version"
+  if ! asset_present "$canon_tar"; then
+    echo "build: ${version} missing ${canon_tar}" >&2
+    return 0
+  fi
+  inspect_remote
+  if [[ "$missing_metadata" == 1 ]]; then
+    echo "repair: ${version} has a verified archive with missing sidecars" >&2
+    return 0
+  fi
+  echo "present: ${version} already has verified full ${canon_tar}" >&2
+  return 1
 }
 
 gh_cmd() {
@@ -201,8 +332,13 @@ This is an unofficial community build of Node.js ${version}, produced by
 It is **not affiliated with, endorsed by, or sponsored by** the OpenJS
 Foundation or the Node.js project.
 
-These binaries are fully statically linked (--enable-static --fully-static)
-and **cannot load native addons**.
+The node binary is fully statically linked (--enable-static --fully-static)
+and **cannot load native addons**. This canonical archive also contains the
+npm and npx bundled with this Node.js release. Those are JavaScript
+scripts, not static executables. Put the archive's bin directory first on
+PATH so #!/usr/bin/env node runs this node. Corepack follows that Node.js
+version's own default. This build does not pass --with-corepack and does
+not download yarn or pnpm. The TC39 Temporal JavaScript API is not included.
 
 The tag node-${version} is a Node.js build. It is separate from
 node-static-build-service project tags such as 0.1.0, and this release is
@@ -213,22 +349,27 @@ Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${ve
 Verify a download with sha256sum -c on the .sha256 asset (macOS: shasum -a 256 -c).
 If a .asc asset is present, verify it with gpg --verify against the tar.xz.
 
-The archive includes the Node.js LICENSE and a NOTICE. OpenSSL is the copy
-bundled with this Node.js release. This workflow publishes the linux-x64
-asset. Existing assets are not overwritten. The source version was pinned
-from https://nodejs.org/dist/index.json.
+The archive includes the Node.js LICENSE, npm's LICENSE.npm, and a NOTICE.
+A .manifest.json asset says distribution=full and repeats the archive
+sha256. OpenSSL is the copy bundled with this Node.js release. This
+workflow publishes the canonical linux-x64 asset. Existing assets are not
+overwritten. The source version was pinned from
+https://nodejs.org/dist/index.json.
 NOTES
 }
 
 create_release() {
   local version="$1"
-  local notes="${tmp}/release-notes.md"
-  write_notes "$notes" "$version" "$repo"
+  local notes="$notes_file"
+  if [[ -z "$notes" ]]; then
+    notes="${tmp}/release-notes.md"
+    write_notes "$notes" "$version" "$repo"
+  fi
   if ! gh_cmd release create "$tag" \
     --repo "$repo" \
     --title "Node.js ${version} static (unofficial build)" \
     --notes-file "$notes" \
-    --latest=false; then
+    --latest=false >&2; then
     load_release "$tag"
     if [[ "$rel_status" == "200" ]]; then
       echo "release ${tag} already exists" >&2
@@ -240,45 +381,40 @@ create_release() {
 }
 
 upload_asset() {
-  local kind="$1"
-  local file="$2"
-  local base
-  base="$(basename "$file")"
-  if [[ "$rel_status" == "200" ]] && asset_present "$base"; then
-    echo "keep: ${tag} already has ${base}; not overwriting" >&2
-    return 0
-  fi
-  if [[ ! -s "$file" ]]; then
-    case "$kind" in
-      sha)
-        echo "WARNING: sha256 sidecar missing; continuing without ${base}" >&2
-        return 0
-        ;;
-      asc) return 0 ;;
-      tar) die "local tarball missing: ${file}" ;;
-      *) die "internal: unknown asset kind ${kind}" ;;
-    esac
-  fi
-  if ! gh_cmd release upload "$tag" "$file" --repo "$repo"; then
-    load_release "$tag"
-    if [[ "$rel_status" == "200" ]] && asset_present "$base"; then
-      echo "keep: ${tag} already has ${base}; not overwriting" >&2
-      return 0
+  local file="$1" hash="$2" name="${1##*/}" remote_digest
+  if ! asset_present "$name"; then
+    if gh_cmd release upload "$tag" "$file" --repo "$repo" >&2; then
+      uploaded=1
+      echo "uploaded: ${name} to ${tag}" >&2
+      return
     fi
-    die "upload failed for ${base} (not a missing-release condition)"
+    # An interrupted response or another publisher may have installed it.
+    load_release "$tag"
+    asset_present "$name" || die "upload failed for ${name} (not a missing-release condition)"
   fi
-  echo "uploaded: ${base} to ${tag}" >&2
+
+  case "$name" in
+    "$canon_sha"|"$canon_manifest")
+      # Formatting can differ even when both sidecars describe the same tar.
+      read_asset "$name" "$tmp/verify-sidecar"
+      check_metadata "$name" "$tmp/verify-sidecar" "$hash" || conflict "invalid ${name}" ;;
+    *)
+      remote_digest="$(asset_digest "$name")" || conflict "missing GitHub digest for ${name}"
+      [[ "$remote_digest" == "$(file_sha "$file")" ]] || conflict "digest mismatch for ${name}" ;;
+  esac
+  echo "keep: ${tag} already has ${name}; not overwriting" >&2
 }
 
 cmd_plan() {
   local majors="22,24,26"
-  local index_file=""
-  local version="" major="" m="" index_path="" asset=""
+  local index_file="" build_only=0
+  local version="" major="" m="" index_path=""
   local -a major_list=() selected=()
-  local -A seen=()
+  local seen=" "
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --build-only) build_only=1; shift ;;
       --majors)
         majors="${2:?}"
         shift 2
@@ -331,10 +467,10 @@ cmd_plan() {
       22 | 24 | 26) ;;
       *) die "unsupported major: ${major}" ;;
     esac
-    if [[ -n "${seen[$major]:-}" ]]; then
+    if [[ "$seen" == *" $major "* ]]; then
       continue
     fi
-    seen[$major]=1
+    seen+="$major "
     if ! version="$(select_version "$major" "$index_path")"; then
       die "could not read the Node.js index"
     fi
@@ -345,19 +481,19 @@ cmd_plan() {
     [[ "$version" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] || die "index returned unexpected version '${version}' for major ${major}"
     [[ "$version" == "v${major}."* ]] || die "index returned ${version} for major ${major}"
 
-    asset="node-${version}-linux-x64.tar.xz"
+    if [[ "$build_only" == 1 ]]; then
+      selected+=("$version")
+      continue
+    fi
     tag="node-${version}"
     load_release "$tag"
     case "$rel_status" in
       404)
-        echo "build: ${version} missing ${asset} (release not found)" >&2
+        echo "build: ${version} missing node-${version}-linux-x64.tar.xz (release not found)" >&2
         selected+=("$version")
         ;;
       200)
-        if asset_present "$asset"; then
-          echo "present: ${version} already has ${asset}" >&2
-        else
-          echo "build: ${version} missing ${asset}" >&2
+        if canonical_release_state "${version}"; then
           selected+=("$version")
         fi
         ;;
@@ -371,61 +507,96 @@ cmd_plan() {
 }
 
 cmd_publish() {
-  local version="" assets_dir=""
-  local tar="" sha="" asc=""
-
+  local version="" assets_dir="" self_hosted=0 tar sha manifest asc local_hash="" hash signature_hash
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --version)
-        version="${2:?}"
-        shift 2
-        ;;
-      --repo)
-        repo="${2:?}"
-        shift 2
-        ;;
-      --assets-dir)
-        assets_dir="${2:?}"
-        shift 2
-        ;;
-      -h | --help)
-        usage
-        exit 0
-        ;;
+      --version) version="${2:?}"; shift 2 ;;
+      --repo) repo="${2:?}"; shift 2 ;;
+      --assets-dir) assets_dir="${2:?}"; shift 2 ;;
+      --arch) arch="${2:?}"; shift 2 ;;
+      --self-hosted) self_hosted=1; shift ;;
+      --notes-file) notes_file="${2:?}"; shift 2 ;;
+      -h | --help) usage; exit 0 ;;
       *) die "unknown argument: $1" ;;
     esac
   done
-
-  require_public deny
-  [[ -n "$repo" ]] || die "--repo is required"
-  [[ -n "$version" ]] || die "--version is required"
-  [[ -n "$assets_dir" ]] || die "--assets-dir is required"
+  if [[ "$self_hosted" == 0 ]]; then
+    require_public deny
+    [[ "$arch" == x64 && "$version" =~ ^v(22|24|26)\. ]] || die "unexpected hosted version or architecture: ${version} ${arch}"
+  fi
   validate_repo
-  [[ "$version" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] || die "unexpected version: ${version}"
+  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "unexpected version: ${version}"
+  [[ "$arch" == x64 || "$arch" == arm64 ]] || die "unexpected architecture: ${arch}"
   [[ -d "$assets_dir" ]] || die "assets directory not found: ${assets_dir}"
+  [[ -z "$notes_file" || -s "$notes_file" ]] || die "release notes not found: ${notes_file}"
 
   tag="node-${version}"
-  tar="${assets_dir}/node-${version}-linux-x64.tar.xz"
-  sha="${tar}.sha256"
+  canonical_names "$version"
+  tar="${assets_dir}/${canon_tar}"
+  sha="${assets_dir}/${canon_sha}"
+  manifest="${assets_dir}/${canon_manifest}"
   asc="${tar}.asc"
-  if [[ -s "$tar" && -s "$sha" ]]; then
-    if ! (cd "$assets_dir" && sha256sum --strict --quiet -c "$(basename "$sha")"); then
-      die "checksum mismatch for $(basename "$tar")"
-    fi
+  if [[ -s "$tar" ]]; then
+    require_full_archive "$tar"
+    local_hash="$(file_sha "$tar")"
+    [[ ! -s "$sha" ]] || check_metadata "$canon_sha" "$sha" "$local_hash" || die "checksum mismatch for ${canon_tar}"
+    [[ ! -s "$manifest" ]] || check_metadata "$canon_manifest" "$manifest" "$local_hash" || die "invalid manifest for ${canon_tar}"
   fi
 
   arm_cleanup
-  token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+  if [[ "$self_hosted" == 1 && -z "$token" && -z "${RELEASE_FIXTURE_DIR:-}" ]]; then
+    token="$(gh_cmd auth token --hostname github.com)" || die "GitHub authentication required"
+  fi
   load_release "$tag"
-  if [[ "$rel_status" == "404" && ! -s "$tar" ]]; then
-    die "local tarball missing for ${tag}; release was not created"
-  fi
-  if [[ "$rel_status" == "404" ]]; then
+  if [[ "$rel_status" == 404 ]]; then
+    [[ -n "$local_hash" ]] || die "local tarball missing for ${tag}; release was not created"
+    [[ -s "$sha" && -s "$manifest" ]] || die "refusing to publish without both archive sidecars"
     create_release "$version"
+    # create_release refreshes the snapshot if a concurrent builder wins.
+    # Validate that snapshot before attaching anything to the new release.
+    if asset_present "$canon_tar"; then
+      [[ "$(asset_digest "$canon_tar")" == "$local_hash" ]] || conflict "concurrently created archive differs"
+    fi
   fi
-  upload_asset tar "$tar"
-  upload_asset sha "$sha"
-  upload_asset asc "$asc"
+  inspect_remote "$local_hash"
+  if [[ -z "$remote_hash" ]]; then
+    [[ -n "$local_hash" ]] || die "local tarball missing for ${tag}; release was not created"
+    [[ -s "$sha" && -s "$manifest" ]] || die "refusing to publish without both archive sidecars"
+  fi
+  hash="${remote_hash:-$local_hash}"
+
+  if asset_present "${canon_tar}.asc"; then
+    if [[ -s "$asc" ]]; then
+      signature_hash="$(asset_digest "${canon_tar}.asc")" || conflict "missing signature digest"
+      [[ "$(file_sha "$asc")" == "$signature_hash" && "$local_hash" == "$hash" ]] ||
+        conflict "existing signature differs from the local signed archive"
+    elif [[ -z "$remote_hash" ]]; then
+      conflict "existing signature has no verified archive"
+    fi
+  elif [[ -s "$asc" && "$local_hash" != "$hash" ]]; then
+    conflict "local signature belongs to another archive"
+  fi
+
+  if [[ -z "$remote_hash" ]]; then
+    upload_asset "$tar" "$hash"
+  fi
+  if [[ "$missing_metadata" == 1 && -n "$remote_hash" ]]; then
+    # Rebuilds can have different bytes (timestamps, compiler, etc.). Always
+    # derive missing sidecars from the archive already verified on GitHub.
+    sha="$tmp/$canon_sha"
+    manifest="$tmp/$canon_manifest"
+    if ! asset_present "$canon_sha"; then
+      printf '%s  %s\n' "$hash" "$canon_tar" > "$sha"
+    fi
+    if ! asset_present "$canon_manifest"; then
+      jq -n --arg a "$canon_tar" --arg h "$hash"         '{distribution:"full",archive:$a,sha256:$h,npm:true,npx:true,licenses:["LICENSE","LICENSE.npm","NOTICE"]}' > "$manifest"
+    fi
+  fi
+  upload_asset "$sha" "$hash"
+  upload_asset "$manifest" "$hash"
+  if [[ -s "$asc" ]]; then upload_asset "$asc" "$hash"; fi
+  if [[ "$uploaded" == 1 ]]; then echo uploaded; else echo present; fi
 }
 
 case "${1:-}" in
