@@ -86,6 +86,75 @@ docker rm -f node-static-build && docker rmi node-static-build-service
 # 需要时再删除数据目录
 ```
 
+## 用 JSON 定制依赖版本
+
+先按上面的步骤构建镜像。[示例配置](dependencies.example.json) 以 Node.js
+v22.24.0 为基础，从 v24.24.0 的签名源码包取出 libuv 1.52.1、Acorn 8.19.0 和
+npm/npx 11.21.3，并固定 OpenSSL 3.5.10。其余依赖沿用基础版本。
+
+```sh
+mkdir -p data
+cp dependencies.example.json data/custom.json
+# 编辑 data/custom.json 后先预检。会下载、校验并解压源码，不编译
+docker run --rm -v "$PWD/data:/data" -e KEEP_SOURCE=1 node-static-build-service \
+  check-and-build.sh --config /data/custom.json --check
+# 编译并打包
+docker run --rm -v "$PWD/data:/data" node-static-build-service \
+  check-and-build.sh --config /data/custom.json
+```
+
+想看某个 Node 版本有哪些依赖，可以直接从校验过的源码导出完整配置。
+日志写到标准错误，保存的 JSON 可以直接传给 `--config`。
+预检时加 `KEEP_SOURCE=1`，下一次构建就能复用通过校验的 Node 源码包。
+
+```sh
+docker run --rm -v "$PWD/data:/data" -e KEEP_SOURCE=1 -e NODE_VERSION=v24.24.0 \
+  node-static-build-service check-and-build.sh --list-deps > data/defaults.json
+```
+
+```json
+{
+  "node": "v22.24.0",
+  "dependencies": {
+    "npm": "11.21.3",
+    "uv": { "version": "1.52.1", "from_node": "v24.24.0" }
+  }
+}
+```
+
+- `node` 可省略，届时使用 `NODE_VERSION` 或跟随 `NODE_MAJOR`。如同时指定
+  `node` 和 `NODE_VERSION`，两者必须一致。定时构建可设置
+  `NODE_DEPS_FILE=/data/custom.json`。命令行 `--config` 优先。
+- `dependencies` 至少写一项，用字符串指定精确版本。与基础版本相同就复用
+  自带源码。指定 `from_node` 时会校验对应 Node 发布包的签名、摘要和实际依赖版本，
+  同时保留 Node 维护的补丁与生成文件。所有导出的依赖都支持这种来源。
+- 直接下载上游源码时，可用 `{"version":"1.52.1","sha256":"…"}` 固定原始压缩包的
+  64 位小写十六进制 SHA-256。该写法会强制使用上游源码，与 `from_node` 互斥。
+  缺少必要的摘要、版本不符、重复配置或当前 Node 没有该依赖时会中止。
+
+| 直接下载时的校验方式 | 依赖名 |
+| --- | --- |
+| npm registry 的 SHA-512 | `npm`、`corepack`、`acorn`、`acorn-walk`、`amaro`、`cjs_module_lexer`、`postject` |
+| 官方发布的摘要 | `openssl`、`sqlite`（历史 SQLite 版本需要 `sha256`） |
+| GitHub Release 资产摘要，缺少时需指定 `sha256` | `ada`、`ares`、`icu`、`libffi`、`merve`、`nghttp2`、`nghttp3`、`ngtcp2`、`perfetto`、`simdjson`、`simdutf`、`zstd` |
+| 必须指定 `sha256`，缺少时会提示下载地址 | `uv`、`brotli`、`histogram`、`lief`（Node 24 上的 LIEF 1 请用 `from_node`）、`llhttp`、`nbytes`、`uvwasi` |
+| 更换版本时使用 `from_node` | `v8`、`undici`、`zlib`、`ncrypto`、`minimatch`、`inspector_protocol`、`crates`、`googletest` |
+
+以 `--list-deps` 实际输出为准。`uv` 即 libuv，`ares` 即 c-ares。
+`npx` 跟随 `npm`，`tz`、`cldr` 和 `unicode` 随 ICU 提供。`crates` 表示整组 Rust 源码。
+`inspector_protocol` 使用提交号，`googletest` 使用导出的源码树摘要。
+使用配置时请将 OpenSSL 写在 `dependencies` 内，清空 `OPENSSL_VERSION`。
+启用 `WITHOUT_NPM` 或 `WITHOUT_COREPACK` 时，去掉对应的依赖项。
+
+定制包位于 `data/output/node-vX.Y.Z-linux-<架构>-custom-<配置摘要>.tar.xz`，
+附带 `.sha256`，即使配置了 `PUBLISH_GITHUB_REPO` 也只保存在本机。
+包内 `DEPENDENCIES.json` 记录配置、源码版本、替换来源、摘要和实际运行版本。
+在解压目录下执行 `jq '{node, dependencies: .configuration.dependencies}' DEPENDENCIES.json > rebuild.json`
+可以导出相同的依赖选择。若之前排除了 npm 或 Corepack，重建时沿用对应环境变量。
+`source_only` 列出只能核对源码的组件，指定版本不会开启已禁用的功能。
+脚本会附上能收集到的替换依赖许可文本，重新分发前请复核许可证。
+预检只校验源码。跨版本替换尤其是 V8 可能不兼容，仍需通过编译和运行验证。
+
 ## 产物
 
 宿主机数据目录（例如 `./data` 或 `/opt/node-static-build`）下：
@@ -121,7 +190,7 @@ manifest 中的 `distribution=full` 表示完整的静态运行时，包含这�
 `doc/changelogs/CHANGELOG_V<主版本>.md`，仅当该文件不存在时才使用源码根目录的
 `CHANGELOG.md`。早期发布的包和本地缓存可以继续使用，无需为这两份文档重建。
 
-设置 `WITHOUT_NPM=1` 或 `WITHOUT_COREPACK=1` 后，目录和包名会加上
+未使用 JSON 配置时，设置 `WITHOUT_NPM=1` 或 `WITHOUT_COREPACK=1` 后，目录和包名会加上
 `-local` 后缀，产物仅保存在本机。若旧缓存使用默认包名却缺少 npm、npx
 或许可证文件，脚本会拒绝复用。请移除对应的缓存目录再编译。
 

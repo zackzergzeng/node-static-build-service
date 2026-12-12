@@ -23,7 +23,7 @@ depend on the host libc.
    Node.js release keyring ([nodejs/release-keys](https://github.com/nodejs/release-keys)
    `pubring.kbx`, cached under `/data/work/keyring/` for 7 days), then download
    the source tarball and check its SHA256.
-4. Extract a fresh source tree, optionally replace the bundled OpenSSL,
+4. Extract a fresh source tree, apply any [dependency pins](#custom-dependency-versions),
    then run `./configure --fully-static`. Also pass `--enable-static` when
    upstream advertises it (Node 22). Corepack is left at
    that Node.js version's own default unless `WITHOUT_COREPACK=1`. `make install` goes into a staging
@@ -65,6 +65,7 @@ default `UTC`). Common environment variables:
 | --- | --- | --- |
 | `NODE_MAJOR` | `24` | Major line to follow |
 | `NODE_VERSION` | empty | Pin an exact version such as `v24.22.3` instead of following the latest |
+| `NODE_DEPS_FILE` | empty | JSON file inside the container for [custom dependency versions](#custom-dependency-versions). Custom packages stay local |
 | `CRON_SCHEDULE` | `15 4 * * *` | crontab expression |
 | `RUN_ON_START` | `0` | Set to `1` to run one job as soon as the container starts |
 | `TZ` | `UTC` | Time zone for the schedule and log timestamps |
@@ -109,6 +110,81 @@ tail -f data/logs/check-and-build.log
 tail -f data/logs/build-node-v24.22.3-linux-x64.log
 ```
 
+## Custom dependency versions
+
+Build the image as above. The [example](dependencies.example.json) uses Node.js
+v22.24.0 with libuv 1.52.1, Acorn 8.19.0 and npm/npx 11.21.3 from the signed
+v24.24.0 sources. It pins OpenSSL to 3.5.10 and keeps other bundled dependencies.
+
+```sh
+mkdir -p data
+cp dependencies.example.json data/custom.json
+# Edit data/custom.json. Check sources without compiling.
+docker run --rm -v "$PWD/data:/data" -e KEEP_SOURCE=1 node-static-build-service \
+  check-and-build.sh --config /data/custom.json --check
+# Compile and package the selected versions
+docker run --rm -v "$PWD/data:/data" node-static-build-service \
+  check-and-build.sh --config /data/custom.json
+```
+
+To start with every bundled version, export a config from verified Node
+sources. Diagnostics go to stderr. You can pass the resulting file to `--config`.
+Set `KEEP_SOURCE=1` on preflight to reuse verified Node tarballs in the next build.
+
+```sh
+docker run --rm -v "$PWD/data:/data" -e KEEP_SOURCE=1 -e NODE_VERSION=v24.24.0 \
+  node-static-build-service check-and-build.sh --list-deps > data/defaults.json
+```
+
+```json
+{
+  "node": "v22.24.0",
+  "dependencies": {
+    "npm": "11.21.3",
+    "uv": { "version": "1.52.1", "from_node": "v24.24.0" }
+  }
+}
+```
+
+- Omit `node` to use `NODE_VERSION` or follow `NODE_MAJOR`. An explicit `node`
+  must agree with `NODE_VERSION` if both are set. For scheduled builds set
+  `NODE_DEPS_FILE=/data/custom.json`. The command-line flag takes precedence.
+- Put at least one exact version string in `dependencies`. A matching pin
+  reuses the bundled source. Every exported dependency also accepts `from_node`,
+  which checks the Node release signature, digest and vendored version and
+  carries over Node-specific patches and generated files.
+- For direct upstream downloads, `{"version":"1.52.1","sha256":"…"}` pins
+  the original archive with 64 lowercase hex digits and forces a download.
+  Choose either `sha256` or `from_node`. Missing checksums, version mismatches,
+  duplicate entries and dependencies absent from the base release stop the build.
+
+| Direct download verification | Dependencies |
+| --- | --- |
+| npm registry SHA-512 | `npm`, `corepack`, `acorn`, `acorn-walk`, `amaro`, `cjs_module_lexer`, `postject` |
+| Published upstream checksum | `openssl`, `sqlite` (past SQLite versions require `sha256`) |
+| GitHub release asset digest or explicit `sha256` if unavailable | `ada`, `ares`, `icu`, `libffi`, `merve`, `nghttp2`, `nghttp3`, `ngtcp2`, `perfetto`, `simdjson`, `simdutf`, `zstd` |
+| Required `sha256` (the error includes the archive URL) | `uv`, `brotli`, `histogram`, `lief` (use `from_node` for LIEF 1 on Node 24), `llhttp`, `nbytes`, `uvwasi` |
+| Use `from_node` for changes | `v8`, `undici`, `zlib`, `ncrypto`, `minimatch`, `inspector_protocol`, `crates`, `googletest` |
+
+Availability depends on the selected source release. `uv` is libuv and `ares`
+is c-ares. npm controls npx. ICU supplies `tz`, `cldr` and `unicode`. `crates`
+selects the Rust bundle. `inspector_protocol` uses a commit and `googletest`
+uses the exported source tree hash. With a config, put OpenSSL in
+`dependencies` and unset `OPENSSL_VERSION`. Omit any tools disabled with
+`WITHOUT_NPM` or `WITHOUT_COREPACK`.
+
+Custom builds write `data/output/node-vX.Y.Z-linux-<arch>-custom-<config hash>.tar.xz`
+and a `.sha256`. They stay local even with `PUBLISH_GITHUB_REPO` set. The bundled
+`DEPENDENCIES.json` records the configuration, source versions, replacement
+origins, hashes and runtime versions. Run
+`jq '{node, dependencies: .configuration.dependencies}' DEPENDENCIES.json > rebuild.json`
+in the extracted directory to recover the dependency selection. Reapply any
+package exclusions through the environment. `source_only` identifies inputs checked
+only in the source tree. Pins leave disabled features disabled. Review the
+licenses of changed components before redistribution, including any collected
+in `LICENSE.dependencies`. Preflight checks sources only. Changes across Node
+versions, especially V8, can still fail compilation or runtime checks.
+
 ## Artifacts
 
 Under the host directory mounted at `/data` (for example `./data` or
@@ -146,7 +222,7 @@ source archive. As in Node.js's binary releases, the changelog comes from
 to the source root's `CHANGELOG.md` only when the major's file is absent.
 Existing releases and caches without these two documents remain valid.
 
-Setting `WITHOUT_NPM=1` or `WITHOUT_COREPACK=1` adds a `-local` suffix to the
+Without a JSON config, `WITHOUT_NPM=1` or `WITHOUT_COREPACK=1` adds a `-local` suffix to the
 directory and archive names and keeps the artifacts on the build host.
 If an older cache uses the canonical name but lacks npm, npx or a required
 license, remove that directory and rebuild.
@@ -408,7 +484,9 @@ that architecture. QEMU emulation can be tens of times slower.
 - **Network.** At run time the container needs `nodejs.org` and `github.com`
   (keyring download; a failed refresh falls back to the cache; fully offline
   use is possible with `NODE_KEYRING`). Setting `OPENSSL_VERSION` also
-  downloads OpenSSL from GitHub releases. Setting `PUBLISH_GITHUB_REPO` also
+  downloads OpenSSL from GitHub releases. Custom versions may need the npm
+  registry, GitHub API, release assets, libuv or SQLite download sites, and
+  space to unpack an additional Node source tree. Setting `PUBLISH_GITHUB_REPO` also
   needs access to `api.github.com` (and `uploads.github.com` for assets). The
   apk mirror is used only during `docker build`.
 

@@ -6,7 +6,7 @@
 # the Dockerfile, so nothing is installed at run time.
 #
 # Steps for a build: GPG-verify SHASUMS256.txt, download and SHA256-check the
-# source, extract it fresh, optionally swap in OPENSSL_VERSION, configure,
+# source, extract it fresh, apply any requested dependency pins, configure,
 # make install into a staging directory, retain the runtime and package managers,
 # add upstream documentation and notices, verify layout and static linkage,
 # rename into place, pack, optionally sign and publish to a GitHub Release.
@@ -26,9 +26,16 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: check-and-build.sh [--check]
+Usage: check-and-build.sh [--config FILE] [--check]
+       check-and-build.sh --list-deps
+
+  --list-deps      Print a JSON configuration from verified Node sources.
+  --config FILE    Build a local custom archive with pinned dependencies.
+  --check          Verify the Node release without compiling. With a config,
+                   also download and verify the selected dependency sources.
 
 Environment:
+  NODE_DEPS_FILE           JSON configuration path, also usable from cron.
   NODE_MAJOR=24            Major line to follow.
   NODE_VERSION             Pin an exact version (e.g. v24.22.3) instead of
                            following the newest release of NODE_MAJOR.
@@ -82,22 +89,42 @@ USAGE
 }
 
 CHECK_ONLY=0
+LIST_DEPS=0
+NODE_DEPS_FILE="${NODE_DEPS_FILE:-}"
+config_arg=""
 SELECT_CONFIGURE_ARGS=0
 PRINT_DISTRIBUTION=0
 CHECK_PACKAGE_LAYOUT=0
 PACKAGE_LAYOUT_DIR=""
-case "${1:-}" in
-  "") ;;
+while (( $# )); do
+  case "$1" in
+  --config)
+    if [[ -n "$config_arg" || -z "${2:-}" || "$2" == --* ]]; then
+      echo "ERROR: --config needs one file" >&2
+      exit 2
+    fi
+    config_arg="$2"
+    shift
+    ;;
+  --list-deps) LIST_DEPS=1 ;;
   --check) CHECK_ONLY=1 ;;
   --select-configure-args) SELECT_CONFIGURE_ARGS=1 ;;
   --print-distribution) PRINT_DISTRIBUTION=1 ;;
   --check-package-layout)
     PACKAGE_LAYOUT_DIR="${2:?}"
     CHECK_PACKAGE_LAYOUT=1
+    shift
     ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
-esac
+  esac
+  shift
+done
+NODE_DEPS_FILE="${config_arg:-$NODE_DEPS_FILE}"
+if (( LIST_DEPS + CHECK_ONLY + SELECT_CONFIGURE_ARGS + PRINT_DISTRIBUTION + CHECK_PACKAGE_LAYOUT > 1 )); then
+  usage >&2
+  exit 2
+fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -d "${script_dir}/.github/scripts" ]]; then script_dir+=/.github/scripts; fi
@@ -148,6 +175,25 @@ for flag in WITHOUT_NPM WITHOUT_COREPACK SKIP_GPG_VERIFY KEEP_SOURCE; do
 done
 case "${NOTIFY_FORMAT}" in plain|wecom|dingtalk|feishu) ;; *) die "NOTIFY_FORMAT must be plain, wecom, dingtalk or feishu" ;; esac
 
+deps_tool() {
+  python3 -B "$script_dir/node_deps.py" "$@"
+}
+
+# Read once. The same normalized plan determines the cache key and the build.
+deps_plan=""
+if [[ -n "$NODE_DEPS_FILE" ]]; then
+  [[ "$LIST_DEPS" == 0 ]] || die "--list-deps reads the original sources. Omit --config and unset NODE_DEPS_FILE"
+  [[ -z "$OPENSSL_VERSION" ]] || die "put openssl in dependencies instead of combining a config with OPENSSL_VERSION"
+  deps_plan="$(WITHOUT_NPM="$WITHOUT_NPM" WITHOUT_COREPACK="$WITHOUT_COREPACK" deps_tool normalize "$NODE_DEPS_FILE")"
+  configured_node="$(jq -r '.node // empty' <<< "$deps_plan")"
+  if [[ -n "$configured_node" ]]; then
+    [[ -z "$NODE_VERSION" || "v${NODE_VERSION#v}" == "$configured_node" ]] ||
+      die "NODE_VERSION conflicts with the configured Node version"
+    NODE_VERSION="$configured_node"
+  fi
+  OPENSSL_VERSION="$(jq -r '.dependencies.openssl | select(.from_node == null) | .version // empty' <<< "$deps_plan")"
+fi
+
 if [[ "${SELECT_CONFIGURE_ARGS}" -eq 1 ]]; then
   select_configure_args "$(cat)"
   printf '%s\n' "${configure_args[@]}"
@@ -158,10 +204,32 @@ if [[ "${PRINT_DISTRIBUTION}" -eq 1 ]]; then
   exit 0
 fi
 
+if [[ "${CHECK_PACKAGE_LAYOUT}" -eq 1 ]]; then
+  assert_package_complete "${PACKAGE_LAYOUT_DIR}"
+  if [[ -n "$deps_plan" ]]; then
+    pin="${NODE_VERSION:-$(jq -er .node "$PACKAGE_LAYOUT_DIR/DEPENDENCIES.json")}"
+    deps_tool verify "$PACKAGE_LAYOUT_DIR" --node "$pin" <<< "$deps_plan"
+  fi
+  exit 0
+fi
+
 mkdir -p "${OUTPUT_ROOT}" "${WORK_DIR}" "${LOG_DIR}"
 
-# Everything below also goes to the persistent log.
-exec > >(tee -a "${LOG_DIR}/check-and-build.log") 2>&1
+# Keep the exported JSON separate from diagnostics and the persistent log.
+if [[ "$LIST_DEPS" == 1 ]]; then
+  exec 7>&1
+  exec > >(tee -a "${LOG_DIR}/check-and-build.log" >&2) 2>&1
+else
+  exec > >(tee -a "${LOG_DIR}/check-and-build.log") 2>&1
+fi
+logger_pid=$!
+# A caller can read the final status as soon as the script exits. Drain the
+# log pipe first, including on errors, without masking the build exit code.
+flush_log() {
+  exec 1>&- 2>&-
+  wait "$logger_pid" || :
+}
+trap flush_log EXIT
 
 # ARCH names the output; OPENSSL_CONFIG_ARCH is the deps/openssl/config target.
 case "$(uname -m)" in
@@ -264,11 +332,6 @@ expected_sha() {
   awk -v n="${name}" '$2 == n { print tolower($1); exit }' "${sums}"
 }
 
-if [[ "${CHECK_PACKAGE_LAYOUT}" -eq 1 ]]; then
-  assert_package_complete "${PACKAGE_LAYOUT_DIR}"
-  exit 0
-fi
-
 # --- Which version? ---------------------------------------------------------
 if [[ -n "${NODE_VERSION}" ]]; then
   version="v${NODE_VERSION#v}"
@@ -281,7 +344,10 @@ fi
 
 distribution_scope="$(distribution_scope)"
 local_options="WITHOUT_NPM=${WITHOUT_NPM} WITHOUT_COREPACK=${WITHOUT_COREPACK}"
-if [[ "${distribution_scope}" == "canonical" ]]; then
+if [[ -n "$deps_plan" ]]; then
+  profile="$(printf '%s' "$deps_plan" | sha256sum | cut -c1-16)"
+  name="node-${version}-linux-${ARCH}-custom-${profile}"
+elif [[ "${distribution_scope}" == "canonical" ]]; then
   name="node-${version}-linux-${ARCH}"
 else
   name="node-${version}-linux-${ARCH}-local"
@@ -382,7 +448,7 @@ maybe_sign_and_publish() {
   (( failed == 0 )) || return 1
   [[ -n "$PUBLISH_GITHUB_REPO" ]] || return 0
   if [[ "$distribution_scope" == local ]]; then
-    log "keeping ${name} local because package exclusions are set"
+    log "keeping ${name} local because dependencies or package exclusions are customized"
     return 0
   fi
   if ! publish_artifacts; then
@@ -395,6 +461,10 @@ maybe_sign_and_publish() {
 
 cache_matches_options() {
   [[ -x "${final_dir}/bin/node" ]] || return 1
+  if [[ -n "$deps_plan" ]]; then
+    deps_tool verify "$final_dir" --node "$version" <<< "$deps_plan" || die "custom cache verification failed"
+    return 0
+  fi
   if [[ -n "$OPENSSL_VERSION" ]]; then
     local actual
     actual="$("${final_dir}/bin/node" -p 'process.versions.openssl')" ||
@@ -420,6 +490,9 @@ cache_complete() {
   fi
   [[ -f "$package" && -s "$package" && ! -L "$package" ]] || die "invalid cached archive: $package"
   hash="$(file_sha "$package")" || die "cannot read $package"
+  if [[ -n "$deps_plan" ]] && ! tar -xJOf "$package" "$name/DEPENDENCIES.json" | cmp -s - "$final_dir/DEPENDENCIES.json"; then
+    die "dependency record in $package does not match the installed custom build"
+  fi
   if [[ "$distribution_scope" == canonical ]]; then sidecars+=("${package}.manifest.json"); fi
   for file in "${sidecars[@]}"; do
     if [[ ! -e "$file" && ! -L "$file" ]]; then
@@ -458,8 +531,10 @@ if [[ "${CHECK_ONLY}" -eq 1 ]]; then
   else
     log "STATUS: new release, not built yet: ${final_dir}"
   fi
+fi
+if [[ "$CHECK_ONLY" == 1 && -z "$deps_plan" ]]; then
   check_dir="$(mktemp -d "${WORK_DIR}/check.XXXXXX")"
-  trap 'rm -rf "${check_dir}"' EXIT
+  trap 'rm -rf "${check_dir}"; flush_log' EXIT
   fetch_verified_shasums "${check_dir}/SHASUMS256.txt"
   sha="$(expected_sha "${check_dir}/SHASUMS256.txt" "node-${version}.tar.gz")"
   [[ "${sha}" =~ ^[0-9a-f]{64}$ ]] || die "SHASUMS256.txt has no entry for node-${version}.tar.gz"
@@ -470,11 +545,12 @@ fi
 # --- Single instance --------------------------------------------------------
 exec 9>"${WORK_DIR}/.lock"
 if ! flock -n 9; then
+  [[ "$LIST_DEPS" == 0 && "$CHECK_ONLY" == 0 ]] || die "another build holds the source directory lock"
   log "another check-and-build is running; exiting"
   exit 0
 fi
 
-if cache_matches_options; then
+if [[ "$LIST_DEPS" == 0 && "$CHECK_ONLY" == 0 ]] && cache_matches_options; then
   log "already built: ${final_dir}/bin/node"
   assert_package_complete "${final_dir}" cached
   if ! cache_complete; then
@@ -491,10 +567,12 @@ if cache_matches_options; then
   exit 0
 fi
 
-[[ -f /etc/alpine-release ]] || die "the build must run inside Alpine Linux (the service image)"
-check_build_tools
+if [[ "$LIST_DEPS" == 0 && "$CHECK_ONLY" == 0 ]]; then
+  [[ -f /etc/alpine-release ]] || die "the build must run inside Alpine Linux (the service image)"
+  check_build_tools
+fi
 command -v gpg >/dev/null 2>&1 || [[ "${SKIP_GPG_VERIFY}" == "1" ]] || die "gpg is required"
-if [[ -n "${PUBLISH_GITHUB_REPO}" && "${distribution_scope}" == canonical ]]; then
+if [[ "$LIST_DEPS" == 0 && -n "${PUBLISH_GITHUB_REPO}" && "${distribution_scope}" == canonical ]]; then
   if [[ ! "${PUBLISH_GITHUB_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
     log "WARNING: PUBLISH_GITHUB_REPO must look like owner/repo; the build will continue locally"
   elif ! command -v gh >/dev/null 2>&1; then
@@ -511,7 +589,9 @@ fi
 JOBS="${JOBS:-$(default_jobs)}"
 [[ "${JOBS}" =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive integer"
 archive="${WORK_DIR}/node-${version}.tar.gz"
-sums="${WORK_DIR}/SHASUMS256-${version}.txt"
+donors=()
+ossl=""
+ossl_sha=""
 source_dir="${WORK_DIR}/node-${version}"
 staging="${OUTPUT_ROOT}/.staging-${name}"
 build_log="${LOG_DIR}/build-${name}.log"
@@ -528,41 +608,35 @@ on_exit() {
     notify "build failed: ${name} (exit ${status}), log: ${build_log}"
   fi
 }
-trap on_exit EXIT
-
-notify "starting build ${name} (JOBS=${JOBS})"
-log "building ${name} with JOBS=${JOBS}"
-
-# --- Download and verify ----------------------------------------------------
-fetch_verified_shasums "${sums}"
-sha="$(expected_sha "${sums}" "node-${version}.tar.gz")"
-[[ "${sha}" =~ ^[0-9a-f]{64}$ ]] || die "SHASUMS256.txt has no entry for node-${version}.tar.gz"
-if [[ -f "${archive}" ]] && echo "${sha}  ${archive}" | sha256sum -c - >/dev/null 2>&1; then
-  log "reusing verified ${archive}"
+if [[ "$LIST_DEPS" == 1 || "$CHECK_ONLY" == 1 ]]; then
+  trap 'cleanup_sources; flush_log' EXIT
 else
-  log "downloading node-${version}.tar.gz"
-  download "${archive}" "${DIST_URL}/${version}/node-${version}.tar.gz" ||
-    die "failed to download node-${version}.tar.gz"
-  echo "${sha}  ${archive}" | sha256sum -c - || { rm -f "${archive}"; die "checksum mismatch for ${archive}"; }
+  trap 'on_exit; flush_log' EXIT
+  notify "starting build ${name} (JOBS=${JOBS})"
+  log "building ${name} with JOBS=${JOBS}"
 fi
 
-ossl=""
-if [[ -n "${OPENSSL_VERSION}" ]]; then
-  ossl="${WORK_DIR}/openssl-${OPENSSL_VERSION}.tar.gz"
-  ossl_url="https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
-  download "${ossl}" "${ossl_url}" || die "failed to download ${ossl_url}"
-  download "${ossl}.sha256" "${ossl_url}.sha256" || die "failed to download ${ossl_url}.sha256"
-  ossl_sha="$(grep -oE '[0-9a-fA-F]{64}' "${ossl}.sha256" | head -n 1 | tr 'A-F' 'a-f')"
-  [[ -n "${ossl_sha}" ]] || die "no checksum in ${ossl}.sha256"
-  echo "${ossl_sha}  ${ossl}" | sha256sum -c - || die "checksum mismatch for ${ossl}"
+# --- Download and verify ----------------------------------------------------
+fetch_node_source "$version"
+prepare_source
+if [[ "$LIST_DEPS" == 1 ]]; then
+  deps_tool list "$source_dir" --node "$version" >&7
+  exit 0
+fi
+replace_openssl
+if [[ -n "$deps_plan" ]]; then
+  mapfile -t donors < <(jq -r '[.dependencies[].from_node // empty] | unique[]' <<< "$deps_plan")
+  for donor in "${donors[@]}"; do
+    if [[ "$donor" != "$version" ]]; then fetch_node_source "$donor"; fi
+  done
+  deps_tool prepare "$source_dir" --node "$version" --openssl-sha256 "$ossl_sha" <<< "$deps_plan"
+  if [[ "$CHECK_ONLY" == 1 ]]; then exit 0; fi
 fi
 
 # --- Build into a staging directory, then rename ----------------------------
 rm -rf "${staging}"
 runtime_openssl=""
 npm_version=""
-prepare_source
-replace_openssl
 compile_node
 prune_output
 cd "${WORK_DIR}"
@@ -570,7 +644,10 @@ cd "${WORK_DIR}"
 add_distribution_files "${staging}"
 assert_package_complete "${staging}"
 verify_static
-if [[ "${distribution_scope}" == local ]]; then
+if [[ -n "$deps_plan" ]]; then
+  deps_tool record "$source_dir" --dest "$staging" --node "$version" <<< "$deps_plan"
+  printf '\nCustom dependency build. See DEPENDENCIES.json for pins, sources and runtime versions.\n' >> "$staging/NOTICE"
+elif [[ "${distribution_scope}" == local ]]; then
   printf '%s\n' "${local_options}" > "${staging}/.build-options"
 fi
 # Invalidate every cache proof before switching trees.
@@ -580,11 +657,10 @@ mv "${staging}" "${final_dir}"
 log "built: ${final_dir}/bin/node (${version}, OpenSSL ${runtime_openssl}${npm_version:+, npm ${npm_version}}, ${ARCH})"
 
 pack_output
-trap - EXIT
+trap flush_log EXIT
 
 # --- Clean up ---------------------------------------------------------------
-rm -rf "${source_dir}" "${sums}" "${sums}.asc"
-[[ "${KEEP_SOURCE}" == "1" ]] || rm -f "${archive}" "${WORK_DIR}"/openssl-*.tar.gz*
+cleanup_sources
 
 maybe_sign_and_publish
 elapsed=$(( $(date +%s) - start_epoch ))

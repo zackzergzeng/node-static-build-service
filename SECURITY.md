@@ -16,6 +16,12 @@ also distributes unofficial Linux x64 builds. See the
 
 ## Recommendations
 
+- Review dependency configs before use. Building and testing runs code
+  from the selected sources. Use a clean builder without upload tokens or
+  signing keys. Prefer signed Node release sources or independently verified
+  archive hashes. Checksums served alongside downloads identify the bytes
+  but do not authenticate the publisher. Review `DEPENDENCIES.json` and
+  license notices before sharing a custom build.
 - Leave `SKIP_GPG_VERIFY` at `0`. Skipping signature checks means a
   compromised `nodejs.org` (or a machine-in-the-middle) can feed the builder
   a trojaned tarball.

@@ -59,3 +59,9 @@ jobs:
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e DATA_DIR=/tmp/data -v "$PWD/tests:/verify/tests:ro" \
             node-static-build-service bash /verify/tests/self-hosted.sh /usr/local/bin/check-and-build.sh
+      - name: Test custom dependency builds offline
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e DATA_DIR=/tmp/data -v "$PWD/tests:/verify/tests:ro" \
+            -v "$PWD/dependencies.example.json:/verify/dependencies.example.json:ro" \
+            node-static-build-service python3 -B /verify/tests/test_dependencies.py

@@ -1,0 +1,9 @@
+{
+  "node": "v22.24.0",
+  "dependencies": {
+    "uv": { "version": "1.52.1", "from_node": "v24.24.0" },
+    "acorn": { "version": "8.19.0", "from_node": "v24.24.0" },
+    "npm": { "version": "11.21.3", "from_node": "v24.24.0" },
+    "openssl": "3.5.10"
+  }
+}

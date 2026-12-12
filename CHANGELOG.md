@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Custom builds can export bundled versions with `--list-deps`, read JSON
+  pins with `--config` or `NODE_DEPS_FILE`, and verify sources with `--check`.
+  Each configuration has a separate local archive with `DEPENDENCIES.json`.
 - New runtime packages carry the upstream Node.js README and the changelog
   for the selected major. Previously published archives remain unchanged.
 - Build checks verify the documentation, npm and npx launchers and versions,
@@ -21,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The builder waits for its log writer on exit so a caller can immediately
+  read the complete status or failure message.
 - Each Node version publishes and signs independently. A missing checksum
   or manifest can be restored without rebuilding or trusting a new digest
   for signing. The plan warns about incomplete signing assets.

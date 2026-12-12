@@ -32,9 +32,9 @@ select_configure_args() {
 }
 
 # canonical: default full distribution, archive node-<version>-linux-<arch>.
-# local: an explicit exclusion. That tree must not use the canonical name.
+# local: dependency overrides and explicit exclusions use separate names.
 distribution_scope() {
-  if [[ "${WITHOUT_NPM}" == "0" && "${WITHOUT_COREPACK}" == "0" ]]; then
+  if [[ -z "${deps_plan:-}" && "${WITHOUT_NPM}" == "0" && "${WITHOUT_COREPACK}" == "0" ]]; then
     printf '%s\n' canonical
   else
     printf '%s\n' local
@@ -79,6 +79,32 @@ check_build_tools() {
     die "missing build tools: ${missing[*]} (rebuild the image from the Dockerfile)"
 }
 
+# Donor archives follow the exact same trust path as the base Node release.
+fetch_node_source() {
+  local version="$1" sha sums="$WORK_DIR/SHASUMS256-$1.txt" archive="$WORK_DIR/node-$1.tar.gz"
+  fetch_verified_shasums "$sums"
+  sha="$(expected_sha "$sums" "node-$version.tar.gz")"
+  [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "SHASUMS256.txt has no entry for node-$version.tar.gz"
+  if [[ -f "$archive" && "$(file_sha "$archive")" == "$sha" ]]; then
+    log "reusing verified $archive"
+  else
+    log "downloading node-$version.tar.gz"
+    download "$archive" "$DIST_URL/$version/node-$version.tar.gz" ||
+      die "failed to download node-$version.tar.gz"
+    [[ "$(file_sha "$archive")" == "$sha" ]] || { rm -f "$archive"; die "checksum mismatch for $archive"; }
+  fi
+}
+
+cleanup_sources() {
+  local v
+  rm -rf "$source_dir"
+  for v in "$version" "${donors[@]}"; do
+    rm -f "$WORK_DIR/SHASUMS256-$v.txt" "$WORK_DIR/SHASUMS256-$v.txt.asc"
+    [[ "$KEEP_SOURCE" == 1 ]] || rm -f "$WORK_DIR/node-$v.tar.gz"
+  done
+  if [[ "$KEEP_SOURCE" != 1 && -n "${ossl:-}" ]]; then rm -f "$ossl" "$ossl.sha256"; fi
+}
+
 # Extract a fresh source tree; the archive was SHA256-checked after download.
 prepare_source() {
   local major="${version#v}" file
@@ -95,19 +121,43 @@ prepare_source() {
   done
 }
 
+openssl_source_version() {
+  awk -F= '/^(MAJOR|MINOR|PATCH)=/{printf "%s%s", separator, $2; separator="."}
+           /^BUILD_METADATA=./{printf "+%s", $2}' "$1/VERSION.dat"
+}
+
 replace_openssl() {
   if [[ -z "${OPENSSL_VERSION}" ]]; then
     log "[2/5] OPENSSL_VERSION is unset; keeping the OpenSSL shipped with Node.js"
     return 0
   fi
-  log "[2/5] replacing bundled OpenSSL with ${OPENSSL_VERSION}"
-  local actual
+  local actual url expected=""
   cd "${source_dir}" || die "cannot enter ${source_dir}"
+  if [[ -n "${deps_plan:-}" ]]; then
+    expected="$(jq -r '.dependencies.openssl.sha256 // empty' <<< "$deps_plan")"
+    if [[ -z "$expected" && "$(openssl_source_version deps/openssl/openssl)" == "$OPENSSL_VERSION" ]]; then
+      log "[2/5] OpenSSL $OPENSSL_VERSION is already bundled"
+      return
+    fi
+    [[ "$OPENSSL_VERSION" != *+quic ]] || die "OpenSSL $OPENSSL_VERSION requires from_node"
+  fi
+  log "[2/5] replacing bundled OpenSSL with ${OPENSSL_VERSION}"
+  ossl="$WORK_DIR/openssl-$OPENSSL_VERSION.tar.gz"
+  url="https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
+  download "$ossl" "$url" || die "failed to download $url"
+  download "$ossl.sha256" "$url.sha256" || die "failed to download $url.sha256"
+  ossl_sha="$(grep -oE '[0-9a-fA-F]{64}' "$ossl.sha256" | head -n 1 | tr 'A-F' 'a-f')"
+  [[ -n "$ossl_sha" && "$(file_sha "$ossl")" == "$ossl_sha" ]] || die "checksum mismatch for $ossl"
+  [[ -z "$expected" || "$expected" == "$ossl_sha" ]] || die "OpenSSL does not match configured sha256"
   rm -rf deps/openssl/openssl
   tar --no-same-owner -xzf "${ossl}" -C deps/openssl || die "failed to extract ${ossl}"
   [[ -d "deps/openssl/openssl-${OPENSSL_VERSION}" ]] ||
     die "OpenSSL archive did not contain openssl-${OPENSSL_VERSION}"
   mv "deps/openssl/openssl-${OPENSSL_VERSION}" deps/openssl/openssl
+  actual="$(openssl_source_version deps/openssl/openssl)"
+  [[ "${actual}" == "${OPENSSL_VERSION}" ]] ||
+    die "bundled OpenSSL is ${actual}, expected ${OPENSSL_VERSION}"
+  [[ "${CHECK_ONLY:-0}" == 0 ]] || return 0
 
   # Node release archives are not Git repositories; neutralize the `git clean`
   # call so header regeneration can finish successfully.
@@ -121,11 +171,6 @@ replace_openssl() {
   # Do not run `make clean` here: it removes Node's pre-generated OpenSSL
   # configs for other architectures and breaks GYP.
   make -C deps/openssl/config "${OPENSSL_CONFIG_ARCH}" generate_headers
-
-  actual="$(awk -F= '/^(MAJOR|MINOR|PATCH)=/{printf "%s%s", separator, $2; separator="."}' \
-    deps/openssl/openssl/VERSION.dat)"
-  [[ "${actual}" == "${OPENSSL_VERSION}" ]] ||
-    die "bundled OpenSSL is ${actual}, expected ${OPENSSL_VERSION}"
 }
 
 compile_node() {
@@ -135,7 +180,7 @@ compile_node() {
   select_configure_args "${help}"
   configure_args+=(--prefix="${staging}")
   if [[ "${WITHOUT_NPM}" == "0" ]]; then
-    log "[3/5] configuring (npm: installing the copy bundled with Node.js)"
+    log "[3/5] configuring with npm and npx"
   else
     log "[3/5] configuring (npm: skipped)"
   fi

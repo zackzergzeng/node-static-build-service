@@ -9,7 +9,7 @@ on:
       - 'check-and-build.sh'
       - 'entrypoint.sh'
       - '.github/scripts/node-*.sh'
-      - '.github/scripts/node_metadata.py'
+      - '.github/scripts/node_*.py'
       - '.github/workflows/publish-node.yml'
       - '.github/workflows/build-node.yml'
   push:

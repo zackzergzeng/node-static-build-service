@@ -18,6 +18,9 @@ services:
     #   - seccomp=unconfined
     environment:
       NODE_MAJOR: "24"
+      # Optional custom build. Copy dependencies.example.json to
+      # ./data/dependencies.json and edit it before enabling this.
+      # NODE_DEPS_FILE: /data/dependencies.json
       # Default full distribution. "1" keeps a local node-only tree
       # named with -local; it is not the canonical release asset.
       WITHOUT_NPM: "0"
