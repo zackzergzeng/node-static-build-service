@@ -90,7 +90,10 @@ grep -Fq "existing archive has different bytes" "$tmp/rejected.err"
 [[ "$(jq -r .sha256 "$files/$archive.manifest.json")" == "$first_hash" ]]
 [[ "$(awk '{print $1}' "$files/$archive.sha256")" == "$first_hash" ]]
 [[ "$(sha256sum < "$files/$archive" | awk '{print $1}')" == "$first_hash" ]]
-[[ -z "$(plan)" && "$(publish)" == present ]]
+# Capture this fixture's annotation so it cannot appear as a live CI warning.
+plan > "$tmp/selected" 2> "$tmp/unsigned.log"
+[[ ! -s "$tmp/selected" && "$(publish)" == present ]]
+grep -Fq "::warning::$tag has missing signing assets." "$tmp/unsigned.log"
 echo "ok  interrupted upload resumes against the original archive after a different rebuild"
 
 must_fail bash "$script" publish --self-hosted --repo example/builds --version "$version" --assets-dir "$local_dir"

@@ -485,6 +485,7 @@ test_publish_lookup_failure_does_not_create() {
 
 test_workflow_shape() {
   python3 - "$workflow" "$script" <<'PY'
+import re
 import sys
 from pathlib import Path
 import yaml
@@ -605,8 +606,13 @@ if "github.ref == format('refs/heads/{0}', github.event.repository.default_branc
 if "!inputs.node_version" not in jobs["release"]["if"]:
     raise SystemExit("pinned regression builds may publish")
 
-for job in [*jobs.values(), publish, sign, sign_job]:
+ci = yaml.load(Path(workflow).with_name("ci.yml").read_text(), Loader=Loader)
+if ci["permissions"] != {"contents": "read"}:
+    raise SystemExit("CI needs only read access")
+for job in [*jobs.values(), publish, sign, sign_job, *ci["jobs"].values()]:
     for step in job.get("steps", []):
+        if "uses" in step and not re.fullmatch(r".+@[0-9a-f]{40}", step["uses"]):
+            raise SystemExit(f"unversioned action: {step['uses']}")
         if step.get("uses", "").startswith("actions/checkout"):
             if str(step["with"]["persist-credentials"]).lower() != "false":
                 raise SystemExit("checkout persists credentials")
