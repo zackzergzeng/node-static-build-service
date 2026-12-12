@@ -5,10 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-12
 
-Initial public draft: a self-contained Alpine service that checks for new
-Node.js releases and compiles a fully static `node` on a schedule.
+This Alpine service checks for new Node.js releases on a schedule and
+compiles a fully static `node` for the host architecture.
 
 ### Changed
 
@@ -49,4 +49,4 @@ Node.js releases and compiles a fully static `node` on a schedule.
 ### Notes
 
 - Test coverage is limited. See the Testing section in the README.
-- Defaults in this public draft use the official Alpine apk CDN and `TZ=UTC`.
+- The service defaults to the official Alpine apk CDN and `TZ=UTC`.
