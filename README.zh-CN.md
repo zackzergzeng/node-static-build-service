@@ -67,8 +67,9 @@ tail -f data/logs/check-and-build.log
 tail -f data/logs/build-node-*-linux-*.log
 ```
 
-同一版本只编一次。想重编就删掉对应的 `output/node-…` 目录。编译失败不会留下半成品，
-看 `data/logs/` 下的日志排查，修好后再手动触发一次。
+脚本默认按 CPU 核数和每个编译任务约 2 GiB 内存估算并行度，同时考虑宿主机内存与
+cgroup v1 或 v2 上限。内存紧张时可以通过 `JOBS=1` 手动覆盖。所有版本都传
+`--fully-static`，只有上游仍在帮助中列出 `--enable-static` 时才附加该参数。
 
 固定编某个版本：
 
@@ -148,6 +149,17 @@ file node-v24.22.3-linux-x64/bin/node   # 应显示 statically linked
 ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE
 ```
 
+### 缓存与重试
+
+指定 `OPENSSL_VERSION=3.5.10` 时，构建结果存放在 `output/openssl-3.5.10/`，
+文件名保持不变。复用前会核对程序实际使用的 OpenSSL 版本。旧脚本曾把自定义
+OpenSSL 产物放在默认目录，切回内置版本前请先移走这类旧产物。
+
+`--check` 与正常运行都会核对已有校验文件和 manifest。若至少一份记录有效，或
+已有签名能通过 `SIGN_KEY_ID` 验证，正常运行会保留原压缩包并补齐缺失的记录。
+补齐完整包元数据前还会检查压缩包里的 npm 结构。没有这些凭据时才从安装目录重新打包。
+校验冲突时停止并保留现场。需要从源码重编时，移走对应的安装目录再运行。
+
 ## 分发产物
 
 成品可以发布到本仓库的 [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)，
@@ -158,12 +170,12 @@ ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE
 对该仓库授予 **Contents: Read and write**。不要把令牌提交进仓库。
 
 脚本按需创建 `node-v<version>` Release，上传压缩包、SHA-256 校验文件、完整包
-manifest 和已有的分离签名。x64 和 arm64 构建机可将各自的包追加到同一个 Release。
+manifest 和启用签名后验证通过的分离签名。x64 和 arm64 构建机可将各自的包追加到同一个 Release。
 
 发布中断后重跑，脚本会核对 GitHub 记录的压缩包 SHA-256 与已有校验文件、manifest。
 如果包已上传但附属文件缺失，脚本会先确认该摘要对应的压缩包包含完整的 Node 和
 npm 目录，再补传缺少的文件。无法取得摘要、包结构不完整或已有元数据冲突时，
-任务会报错，并保留原有资产。
+任务会报错，并保留原有资产。同名远端包与本地包内容不同时，自托管上传会保留两边的文件并返回失败。
 
 这些标签有意与项目自身的版本标签（例如 `0.1.0`）分开。创建时带
 `--latest=false`，避免 Node 产物变成仓库的 "Latest" Release。
@@ -181,7 +193,7 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 关系。每个包里都有一份说明这一点的 `NOTICE`，以及 Node.js 的 `LICENSE`
 （开启 npm 时还有 `LICENSE.npm`）。GitHub Release 说明里会重复这些内容，
 写明完全静态的 `node` **不能加载 native addon**，并链到官方 Node.js 发行
-说明，同时记录本次构建使用的 Alpine 和 OpenSSL 版本。
+说明。自托管的发布说明还会记录 Alpine 和 OpenSSL 版本。
 
 ### 校验下载
 
@@ -243,8 +255,9 @@ Alpine 容器编译静态 `node`，打包内置 npm、npx 及许可证。Ubuntu 
 ELF 是否包含动态解释器或依赖的共享库。压缩包、校验文件及 manifest 作为
 Actions artifact 保留 1 天；正式发布的文件可在对应版本的 Release 下载。
 
-每个版本有独立的编译作业，超时为 300 分钟，只有仓库读权限。发布和签名作业
-各自使用当次运行的临时写入令牌，保留已有附件。私有仓库
+每个版本有独立的编译作业，超时为 300 分钟，只有仓库读权限。各版本分别执行
+[发布和签名](.github/workflows/publish-node.yml)，一个版本上传失败时，其余版本
+仍可完成签名。两个作业各自使用当次运行的临时令牌。私有仓库
 跳过版本查询、编译与发布。GitHub 托管任务生成 Linux x64 包，Linux arm64
 可在 ARM64 主机上本地编译。
 
@@ -277,10 +290,14 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 
 ### 托管签名与补签
 
-发布后，签名作业用已通过烟测的压缩包摘要核对线上原件，签名后清理临时私钥。
+编译作业在上传前将已通过烟测的压缩包 SHA-256 记入作业摘要。发布后，签名作业
+用该摘要核对线上原件，签名后清理临时私钥。
 工作流验签并确认证明有效后才上传三个签名相关文件。Release 刚出现时签名可能
-仍在执行。若签名失败，请重跑失败作业。每日构建检查会跳过校验文件和 manifest
-齐全的包，即使它缺少签名。
+仍在执行。若签名失败，请重跑失败作业。每日检查发现签名、公钥或证明缺失时会告警。
+
+如果只缺校验文件或 manifest，发布作业会核验远端原件并补齐元数据，无需编译。
+若签名仍不完整且没有原始验收包，修复作业会提示手动补签。重新构建得到的不同摘要
+不能用于批准原包签名。
 
 补签历史版本时，维护者可在 **Actions → Sign static Node.js** 选择 `main`，
 填写精确版本号和已验收构建记录中的压缩包 SHA-256（小写）。不要只凭待签名下载包
@@ -289,10 +306,13 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 
 ### 自托管构建的可选签名
 
-设置了 `SIGN_KEY_ID`，并且 `GNUPGHOME` 里能用到对应私钥（只读挂载密钥环，
-目录权限 700）时，脚本会生成分离的 ASCII 签名 `*.tar.xz.asc`。密钥需要能
-在非交互环境下签名（无密码，或已经预热过的 gpg-agent）。签名或发布失败
-都不会删除本地产物。
+将专用的 `GNUPGHOME` 目录放在仓库之外，权限设为 `700`，以可写方式挂载到容器中。
+GPG 代理需要在该目录中创建套接字和锁文件。
+将 `SIGN_KEY_ID` 设为可非交互签名的密钥完整指纹。
+主密钥指纹允许使用其签名子密钥。要限定某把子密钥，在该子密钥指纹后加 `!`。
+新生成或缓存的 `*.tar.xz.asc` 都要核对签名者和压缩包。密钥不可用或验签失败时
+停止上传。若目录中已有 `.asc`，发布时也需要配置 `SIGN_KEY_ID`。
+签名或上传失败会返回非零退出码，保留本地产物。
 
 ## CentOS 7 与较老的 Docker
 

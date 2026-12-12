@@ -8,7 +8,9 @@ on:
       - 'Dockerfile'
       - 'check-and-build.sh'
       - 'entrypoint.sh'
-      - '.github/scripts/node-release.sh'
+      - '.github/scripts/node-*.sh'
+      - '.github/scripts/node_metadata.py'
+      - '.github/workflows/publish-node.yml'
       - '.github/workflows/build-node.yml'
   push:
     branches: [main]
@@ -56,6 +58,7 @@ jobs:
       # Literal fallbacks keep a failed lookup from expanding an empty matrix.
       has_work: ${{ steps.decide.outputs.has_work || 'false' }}
       versions: ${{ steps.decide.outputs.versions || '[]' }}
+      releases: ${{ steps.decide.outputs.releases || '[]' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -94,6 +97,8 @@ jobs:
               ;;
           esac
           list="${RUNNER_TEMP}/node-versions.txt"
+          repairs="${RUNNER_TEMP}/node-repairs.txt"
+          : > "$repairs"
           if [[ -n "$NODE_VERSION" ]]; then
             if [[ ! "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] ||
                [[ "$MAJOR_INPUT" != all && "$NODE_VERSION" != "v${MAJOR_INPUT}."* ]]; then
@@ -102,25 +107,23 @@ jobs:
             fi
             echo "$NODE_VERSION" > "$list"
           else
-            args=(--majors "$majors" --repo "$GITHUB_REPOSITORY")
+            args=(--majors "$majors" --repo "$GITHUB_REPOSITORY" --repair-list "$repairs")
             if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
               args+=(--build-only)
             fi
             bash .github/scripts/node-release.sh plan "${args[@]}" > "$list"
           fi
-          json="$(jq -Rsc 'split("\n") | map(select(length > 0))' "$list")"
-          if [[ "$json" == "[]" ]]; then
-            echo "No missing linux-x64 assets to build."
-            {
-              echo "has_work=false"
-              echo "versions=[]"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "Pinned versions: ${json}"
+          releases="$(jq -Rsc --rawfile repairs "$repairs" '
+            def versions: split("\n")[] | select(length > 0);
+            [(versions | {version:., repair:false}), ($repairs | versions | {version:., repair:true})]
+          ' "$list")"
+          json="$(jq -c '[.[] | select(.repair == false) | .version]' <<< "$releases")"
+          echo "Planned releases: $releases"
+          if [[ "$releases" == '[]' ]]; then echo "No missing linux-x64 assets to build."; fi
           {
-            echo "has_work=true"
-            echo "versions=${json}"
+            echo "has_work=$(jq 'length > 0' <<< "$json")"
+            echo "versions=$json"
+            echo "releases=$releases"
           } >> "$GITHUB_OUTPUT"
 
   compile:
@@ -224,6 +227,10 @@ jobs:
             exit 1
           fi
 
+          # Preserve the trusted digest in the build record before any upload.
+          hash="$(sha256sum < "$package.tar.xz" | cut -d' ' -f1)"
+          echo "Smoke-tested $package.tar.xz SHA-256 $hash" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
@@ -242,10 +249,8 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    name: Publish releases
+    name: Release ${{ matrix.version }}
     needs: [plan, compile]
-    outputs:
-      archives: ${{ steps.publish.outputs.archives }}
     if: >-
       !cancelled() &&
       github.event_name != 'pull_request' &&
@@ -253,73 +258,18 @@ jobs:
       !inputs.node_version &&
       needs.plan.result == 'success' &&
       github.event.repository.private == false &&
-      needs.plan.outputs.has_work == 'true' &&
-      (needs.compile.result == 'success' || needs.compile.result == 'failure')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Download built packages
-        uses: actions/download-artifact@v4
-        with:
-          pattern: node-v*-linux-x64
-          path: dist
-          merge-multiple: false
-
-      - name: Publish missing assets
-        id: publish
-        env:
-          REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
-          GITHUB_TOKEN: ${{ github.token }}
-          PLANNED: ${{ needs.plan.outputs.versions }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          archives='[]'
-          for dir in dist/node-v*-linux-x64; do
-            base="$(basename "$dir")"
-            if [[ ! "$base" =~ ^node-(v(22|24|26)\.[0-9]+\.[0-9]+)-linux-x64$ ]]; then
-              echo "unexpected artifact directory: ${base}" >&2
-              exit 1
-            fi
-            version="${BASH_REMATCH[1]}"
-            jq -e --arg v "$version" 'index($v) != null' <<< "$PLANNED" >/dev/null
-            # Only the signing workflow may attach a signature to a hosted build.
-            [[ ! -e "$dir/$base.tar.xz.asc" ]]
-            hash="$(sha256sum < "$dir/$base.tar.xz" | cut -d' ' -f1)"
-            bash .github/scripts/node-release.sh publish \
-              --version "$version" \
-              --repo "$GITHUB_REPOSITORY" \
-              --assets-dir "$dir"
-            archives="$(jq -c --arg v "$version" --arg h "$hash" '. + [{version:$v, sha256:$h}]' <<< "$archives")"
-          done
-          if [[ "$archives" == '[]' ]]; then
-            echo "no linux-x64 artifacts to publish" >&2
-            exit 1
-          fi
-          echo "archives=$archives" >> "$GITHUB_OUTPUT"
-
-  sign:
-    needs: release
-    if: >-
-      !cancelled() && needs.release.result == 'success' &&
-      github.event_name != 'pull_request' && !inputs.node_version &&
-      github.ref == 'refs/heads/main' && github.event.repository.private == false
+      needs.plan.outputs.releases != '[]' &&
+      (needs.compile.result == 'success' || needs.compile.result == 'failure' || needs.compile.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.release.outputs.archives || '[]') }}
+        include: ${{ fromJSON(needs.plan.outputs.releases || '[]') }}
+    # The called workflow narrows permissions separately for publish and sign.
     permissions:
       contents: write
       attestations: write
       id-token: write
-    uses: ./.github/workflows/sign-node.yml
+    uses: ./.github/workflows/publish-node.yml
     with:
       version: ${{ matrix.version }}
-      sha256: ${{ matrix.sha256 }}
+      repair: ${{ matrix.repair }}

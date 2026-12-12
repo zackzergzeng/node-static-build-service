@@ -16,29 +16,27 @@ depend on the host libc.
 
 1. Read `https://nodejs.org/dist/index.json` and pick the newest stable
    release of `NODE_MAJOR` (default `24`).
-2. Reuse a matching local build after checking its layout. Repack missing
-   artifacts and retry signing or publishing when configured.
+2. Check a matching installation and verify the archive against every
+   available sidecar. Recover missing metadata and retry requested signing
+   or publication. Stop on conflicts and keep the files for inspection.
 3. Otherwise download `SHASUMS256.txt.asc`, GPG-verify it with the official
    Node.js release keyring ([nodejs/release-keys](https://github.com/nodejs/release-keys)
    `pubring.kbx`, cached under `/data/work/keyring/` for 7 days), then download
    the source tarball and check its SHA256.
 4. Extract a fresh source tree, optionally replace the bundled OpenSSL,
-   then `./configure --enable-static --fully-static`. Corepack is left at
+   then run `./configure --fully-static`. Also pass `--enable-static` when
+   upstream advertises it (Node 22). Corepack is left at
    that Node.js version's own default unless `WITHOUT_COREPACK=1`. `make install` goes into a staging
    directory. The script checks the version and confirms with `readelf` that
    `bin/node` has no dynamic interpreter and no `NEEDED` entries. The default
    package keeps `bin/` and `lib/` for the bundled package managers, plus
    upstream documentation, licenses and the community build notice.
-5. Atomically rename the staging directory into place, pack a `.tar.xz` and a
-   `.sha256` sidecar. If `SIGN_KEY_ID` is set, also write a detached
-   `*.tar.xz.asc`. If `PUBLISH_GITHUB_REPO` is set, create (if needed) a
-   GitHub Release tagged `node-v<version>` without marking it "Latest", then
-   upload the artifacts; existing assets with the same name are skipped.
-   A failed build deletes the half-finished tree and keeps the log. A failed
-   publish leaves local artifacts in place and sends a webhook if configured.
-6. Drop the extracted source and (unless `KEEP_SOURCE=1`) the downloaded
-   tarball. If `NOTIFY_WEBHOOK` is set, the job POSTs a short message at
-   start, success, and failure.
+5. Move the verified tree into place and pack a `.tar.xz` with a checksum
+   and, for canonical builds, a manifest. Remove the extracted sources and
+   drop downloaded archives unless `KEEP_SOURCE=1`.
+6. When configured, sign and verify the tarball before publishing it to
+   `node-v<version>`. Signing and upload errors return a nonzero status,
+   preserve local artifacts and notify `NOTIFY_WEBHOOK` when set.
 
 Architecture follows the machine the container runs on: an x86_64 host
 produces `linux-x64`, an aarch64 host produces `linux-arm64`. Compilation
@@ -73,7 +71,7 @@ default `UTC`). Common environment variables:
 | `JOBS` | CPU count, capped at one job per 2 GiB of RAM | `make -j` parallelism |
 | `WITHOUT_NPM` | `0` | `1` passes `--without-npm` and writes a local `...-local` tree, which is not published. npm and npx are JavaScript scripts, not static executables |
 | `WITHOUT_COREPACK` | `0` | `1` passes `--without-corepack` only when this Node version still has that option. The result is also a `-local` archive and is not published. Node.js 26 rejects this setting |
-| `OPENSSL_VERSION` | empty | Replace the OpenSSL bundled with Node.js |
+| `OPENSSL_VERSION` | empty | Replace bundled OpenSSL with a pinned version, e.g. `3.5.10`. Cache separately under `output/openssl-<version>/` |
 | `SKIP_GPG_VERIFY` | `0` | Set to `1` to skip signature checks (prints a warning; not recommended) |
 | `NODE_KEYRING` | empty | Local keyring for offline or air-gapped use, e.g. mounted at `/data/pubring.kbx` |
 | `KEYRING_MAX_AGE_DAYS` | `7` | Refresh the cached keyring after this many days; keep the cache if a refresh fails |
@@ -84,7 +82,7 @@ default `UTC`). Common environment variables:
 | `NOTIFY_HOST` | container hostname | Machine name included in notifications |
 | `PUBLISH_GITHUB_REPO` | empty | `owner/repo` such as `zackzergzeng/node-static-build-service`. When set, upload the package, checksum, and optional signature to a GitHub Release tagged `node-v<version>`. Leave unset to keep artifacts local only |
 | `GH_TOKEN` | empty | Fine-grained personal access token with **Contents: Read and write** on that repository. The `gh` CLI also accepts `GITHUB_TOKEN`. Never commit the token; pass it from the environment or a gitignored `.env` |
-| `SIGN_KEY_ID` | empty | If set and the secret key is available in `GNUPGHOME`, write a detached armored signature (`*.tar.xz.asc`) |
+| `SIGN_KEY_ID` | empty | Require a verified detached signature (`*.tar.xz.asc`) from this key before upload |
 | `GNUPGHOME` | gpg default | Directory of the signing keyring; mount it into the container (mode 700) |
 
 Image-build argument:
@@ -181,9 +179,20 @@ file node-v24.22.3-linux-x64/bin/node   # should report statically linked
 ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE node-v24.22.3-linux-x64/NOTICE
 ```
 
-A given version is built only once. To rebuild, delete that output directory.
-If a build fails, nothing half-finished is left in `output/`; inspect `logs/`
-and trigger the job again.
+### Cache and retries
+
+With `OPENSSL_VERSION=3.5.10` the same filenames live under
+`output/openssl-3.5.10/`. The builder checks the cached executable's OpenSSL
+version before reuse. Older builds with a custom OpenSSL used the default
+output directory. Move those builds aside before switching back to bundled
+OpenSSL. A different tarball cannot replace a published asset of the same name.
+
+Both `--check` and a normal run detect conflicting checksums or manifests.
+With one valid sidecar or a signature verified against `SIGN_KEY_ID`, a
+normal run restores missing metadata without changing the archive. Recovery
+checks the actual archive for the full npm layout. With no such evidence the
+builder repacks the installed tree. To rebuild from source, move the
+corresponding output directory aside.
 
 ## Distributing builds
 
@@ -195,8 +204,8 @@ Set `PUBLISH_GITHUB_REPO` to `owner/repo` and put a token in `GH_TOKEN` (or
 with **Contents: Read and write** on that repository. Never commit the token.
 
 The job creates a Release tagged `node-v<version>` and uploads the archive,
-its SHA-256 sidecar, its full-distribution manifest, and any detached
-signature. An x64 builder and an arm64 builder can append their packages
+its SHA-256 sidecar, its full-distribution manifest, and the verified signature
+when signing is enabled. An x64 builder and an arm64 builder can append their packages
 to the same Release.
 
 On retry, the publisher compares the checksum and manifest with GitHub's
@@ -204,7 +213,8 @@ SHA-256 digest for the uploaded archive. If an upload stopped before both
 metadata files arrived, it checks the layout of the exact archive identified
 by that digest and supplies the missing files. If the archive lacks a digest,
 has an unexpected layout, or conflicts with existing metadata, the run
-fails and preserves the existing assets.
+fails and preserves the existing assets. A self-hosted upload also fails if
+a remote archive with the same name has different bytes. Both copies are kept.
 
 These tags are deliberately separate from the project's own semver tags such
 as `0.1.0`. Releases are created with `--latest=false` so a Node build does
@@ -226,8 +236,8 @@ by, or sponsored by the OpenJS Foundation or the Node.js project. Each
 archive contains a `NOTICE` that says so, plus the Node.js `LICENSE` (and
 `LICENSE.npm` when npm is included). The GitHub Release body repeats this
 labeling, notes that a fully static `node` **cannot load native addons**,
-links to the official Node.js release notes, and records the Alpine and
-OpenSSL versions used for the build.
+and links to the official Node.js release notes. Self-hosted release notes
+also record the Alpine and OpenSSL versions.
 
 ### Verifying a download
 
@@ -300,8 +310,9 @@ artifact contains the archive, its checksum and manifest, and is retained
 for one day. Published files remain available under the versioned Release.
 
 Each version compiles in a separate job with a 300-minute timeout and
-read-only repository access. Publication and signing use separate jobs
-with per-run write tokens and preserve existing assets. A private repository
+read-only repository access. Each version has its own [publication and signing
+jobs](.github/workflows/publish-node.yml). A failed upload for one version
+leaves the other versions eligible for signing. A private repository
 skips version lookup, compilation, and publishing. The hosted build produces
 Linux x64 packages. Build locally on an ARM64 host for Linux arm64.
 
@@ -338,8 +349,15 @@ After publication the signing job checks the release against the SHA-256
 of the smoke-tested artifact, signs the original bytes and deletes its
 private key. It verifies the attestation and signature before attaching
 the three signing files. A release can briefly appear before signing ends.
-If signing fails, rerun the failed job. The daily build skips packages with
-complete checksums and manifests even when a signature is missing.
+The compile job records the tested SHA-256 in its summary before artifact
+upload. If signing fails, rerun the failed job. The daily check warns about
+missing signing files without rebuilding or approving a new hash.
+
+If only the checksum or manifest is missing, the publisher checks the remote
+archive and restores missing metadata without compiling. If signing is
+incomplete and the original tested artifact is unavailable, the repair
+reports that manual signing is required. A different rebuild cannot authorize
+a signature for the remote original.
 
 For an older build, maintainers can run **Actions → Sign static Node.js**
 on `main`. Supply the exact Node version and the lowercase archive SHA-256
@@ -349,11 +367,13 @@ recovers missing signing files and stops on conflicts. It never recompiles.
 
 ### Optional signing on a self-hosted builder
 
-If `SIGN_KEY_ID` is set and the secret key is available in `GNUPGHOME` (mount
-the keyring read-only, mode 700), the job writes a detached armored signature
-`*.tar.xz.asc`. The key must be able to sign non-interactively (no passphrase,
-or a pre-started gpg-agent). Signing or publish failures do not delete local
-artifacts.
+Mount a dedicated, writable `GNUPGHOME` (mode 700) outside the checkout.
+The GPG agent needs to create sockets and lock files there. Set `SIGN_KEY_ID`
+to the full fingerprint of a key that can sign non-interactively. A primary fingerprint
+allows its signing subkeys. Append `!` to a subkey fingerprint to require that
+exact key. Each new or cached `*.tar.xz.asc` must verify against both the
+configured key and the archive. A missing key or a bad signature stops
+publication. A pre-existing `.asc` also requires `SIGN_KEY_ID` for publication.
 
 ## Older Docker / CentOS 7 hosts
 
@@ -380,8 +400,9 @@ that architecture. QEMU emulation can be tens of times slower.
 - **Disk.** About 5–8 GB per compile (the ~120 MB source tarball plus a much
   larger unpacked tree; cleaned up afterwards). The image is around 350 MB.
   Each finished version is about 120 MB (directory plus archive).
-- **Memory.** Budget about 2 GiB per parallel `make` job. The default `JOBS`
-  already drops with memory; set `-e JOBS=2` on a tight host.
+- **Memory.** The automatic job count allows one job per 2 GiB, bounded by
+  CPU count and the smaller of host RAM and the cgroup v1 or v2 memory limit.
+  On tight hosts, use `-e JOBS=1` to override it.
 - **Time.** Roughly 40–60 minutes on an 8-core machine; two hours or more on
   a smaller ARM board. That is why the default schedule is in the small hours.
 - **Network.** At run time the container needs `nodejs.org` and `github.com`

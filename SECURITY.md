@@ -48,6 +48,13 @@ also distributes unofficial Linux x64 builds. See the
   home and removes that home before requesting the GitHub attestation.
   Each attestation authenticates one named OpenPGP signature, including
   its embedded key. It does not certify the source or reproduce the build.
+- Each version has isolated publish and sign jobs. A metadata repair can
+  recover checksums from verified remote bytes, but only a matching tested
+  artifact can automatically request signing. For manual recovery use the
+  original build summary or other independently verified build records.
+- On self-hosted builders configure a dedicated signing key by fingerprint.
+  The builder checks cached signatures against the key and the archive.
+  A failed signing request stops publication and leaves local files intact.
 - Protect write access to `main` and manual workflow dispatch. Anyone who can
   change the trusted workflow or approve a different archive digest can
   affect which packages receive a signature. Treat an absent signature,

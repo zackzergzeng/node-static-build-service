@@ -7,15 +7,14 @@ build="${root}/check-and-build.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export DATA_DIR="${tmp}/data" NODE_VERSION=v24.9.1 SKIP_GPG_VERIFY=1
+unset OUTPUT_ROOT WORK_DIR LOG_DIR OPENSSL_VERSION
 unset WITH_NPM WITHOUT_NPM WITHOUT_COREPACK PUBLISH_GITHUB_REPO SIGN_KEY_ID NOTIFY_WEBHOOK OUTPUT_UID
 mkdir -p "${tmp}/source" "${tmp}/bin"
 
-# Exercise the actual caller of the flag selector and the staging steps.
-# Load only these functions so a full compiler and Alpine root are unnecessary.
-sed -nE '/^(select_configure_args|compile_node|prepare_source|prune_output|add_distribution_files|verify_static)\(\) \{/,/^}/p' \
-  "$build" > "${tmp}/steps.sh"
-# shellcheck disable=SC1091
-source "${tmp}/steps.sh"
+# shellcheck source=.github/scripts/node-build.sh
+source "$root/.github/scripts/node-build.sh"
+# shellcheck source=tests/package-fixture.sh
+source "$root/tests/package-fixture.sh"
 log() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 source_dir="${tmp}/source"
@@ -117,32 +116,48 @@ esac
 name="node-${NODE_VERSION}-linux-${arch}"
 pkg="${DATA_DIR}/output/${name}"
 archive="${pkg}.tar.xz"
-mkdir -p "${pkg}/bin" "${pkg}/lib/node_modules/npm/bin"
-printf '#!/bin/sh\n' > "${pkg}/bin/node"
-chmod +x "${pkg}/bin/node"
-for launcher in npm npx; do
-  printf '#!/usr/bin/env node\n' > "${pkg}/lib/node_modules/npm/bin/${launcher}-cli.js"
-  chmod +x "${pkg}/lib/node_modules/npm/bin/${launcher}-cli.js"
-  ln -s "../lib/node_modules/npm/bin/${launcher}-cli.js" "${pkg}/bin/${launcher}"
-done
-printf '{}\n' > "${pkg}/lib/node_modules/npm/package.json"
-for file in LICENSE LICENSE.npm NOTICE lib/node_modules/npm/LICENSE; do
-  printf '%s\n' "$file" > "${pkg}/${file}"
-done
+write_package_tree "$pkg" "cached install"
 if ! command -v flock >/dev/null; then
   printf '#!/bin/sh\nexit 0\n' > "${tmp}/bin/flock"
   chmod +x "${tmp}/bin/flock"
 fi
 export PATH="${tmp}/bin:$PATH"
 printf 'old archive\n' > "$archive"
-printf 'old checksum\n' > "${archive}.sha256"
 printf 'signature for old archive\n' > "${archive}.asc"
 bash "$build" > "${tmp}/cache-run"
 [[ ! -e "${archive}.asc" ]]
 (cd "${DATA_DIR}/output" && sha256sum -c "${name}.tar.xz.sha256")
 sha="$(awk '{print $1}' "${archive}.sha256")"
 jq -e --arg sha "$sha" '.distribution == "full" and .sha256 == $sha' "${archive}.manifest.json" >/dev/null
-echo 'ok  missing manifest is repaired and changed bytes invalidate prior signature'
+echo 'ok  a cache with no sidecars is repacked and invalidates a stale signature'
+
+for sidecar in manifest.json sha256; do
+  rm "$archive.$sidecar"
+  bash "$build" > "$tmp/repair"
+  [[ -s "$archive.$sidecar" && "$(sha256sum < "$archive" | cut -d' ' -f1)" == "$sha" ]]
+  cp "$archive.$sidecar" "$tmp/good"
+  printf 'wrong\n' > "$archive.$sidecar"
+  if bash "$build" > "$tmp/conflict" 2>&1; then exit 1; fi
+  grep -Fq 'cache conflict' "$tmp/conflict"
+  [[ "$(cat "$archive.$sidecar")" == wrong ]]
+  mv "$tmp/good" "$archive.$sidecar"
+done
+cp "$archive" "$tmp/good-archive"
+printf 'extra bytes' >> "$archive"
+if bash "$build" --check > "$tmp/conflict" 2>&1; then exit 1; fi
+grep -Fq 'cache conflict' "$tmp/conflict"
+mv "$tmp/good-archive" "$archive"
+echo 'ok  recover missing metadata without changing bytes and reject local conflicts'
+
+legacy="$tmp/legacy"
+mkdir -p "$legacy"
+cp -a "$pkg" "$legacy/"
+tar -cJf "$legacy/$name.tar.xz" -C "$legacy" "$name/bin/node"
+(cd "$legacy" && sha256sum "$name.tar.xz" > "$name.tar.xz.sha256")
+if OUTPUT_ROOT="$legacy" bash "$build" > "$tmp/legacy.log" 2>&1; then exit 1; fi
+grep -Fq 'missing archive members' "$tmp/legacy.log"
+[[ ! -e "$legacy/$name.tar.xz.manifest.json" ]]
+echo 'ok  a complete install cannot grant a full manifest to a node-only tarball'
 
 printf 'signature for unchanged archive\n' > "${archive}.asc"
 bash "$build" > "${tmp}/cached"
@@ -158,7 +173,8 @@ echo 'ok  a partially documented cache is rejected'
 export NODE_DIST_URL="file://${tmp}/dist"
 mkdir -p "${tmp}/dist/${NODE_VERSION}" "${pkg}-local/bin"
 printf '%064d  node-%s.tar.gz\n' 0 "${NODE_VERSION}" > "${tmp}/dist/${NODE_VERSION}/SHASUMS256.txt"
-cp "${pkg}/bin/node" "${pkg}-local/bin/node"
+write_package_tree "$pkg-local" "local install"
+pack_asset "$DATA_DIR/output" "$NODE_VERSION" "local source" "$arch-local"
 printf 'WITHOUT_NPM=0 WITHOUT_COREPACK=1\n' > "${pkg}-local/.build-options"
 WITHOUT_NPM=0 WITHOUT_COREPACK=1 bash "$build" --check > "${tmp}/same-options"
 grep -Fq 'STATUS: up to date' "${tmp}/same-options"
@@ -168,3 +184,35 @@ rm "${pkg}-local/.build-options"
 WITHOUT_NPM=0 WITHOUT_COREPACK=1 bash "$build" --check > "${tmp}/unmarked"
 grep -Fq 'STATUS: new release' "${tmp}/unmarked"
 echo 'ok  changed exclusions and legacy local trees cause cache misses'
+
+rm "$pkg/README.md"
+OPENSSL_VERSION=3.5.11 bash "$build" --check > "$tmp/openssl-miss"
+grep -Fq "STATUS: new release, not built yet: ${DATA_DIR}/output/openssl-3.5.11/$name" "$tmp/openssl-miss"
+if OPENSSL_VERSION='../3.5.11' bash "$build" --check > "$tmp/bad-version" 2>&1; then exit 1; fi
+grep -Fq 'OPENSSL_VERSION must look like' "$tmp/bad-version"
+custom="$DATA_DIR/output/openssl-3.5.10"
+mkdir -p "$custom"
+cp -a "$pkg" "$archive"{,.sha256,.manifest.json} "$custom/"
+OPENSSL_VERSION=3.5.10 bash "$build" --check > "$tmp/openssl-match"
+grep -Fq "STATUS: up to date, already built: $custom/$name" "$tmp/openssl-match"
+cp -a "$custom/." "$DATA_DIR/output/openssl-3.5.11/"
+if OPENSSL_VERSION=3.5.11 bash "$build" > "$tmp/mismatch" 2>&1; then exit 1; fi
+grep -Fq 'cached OpenSSL 3.5.10 does not match 3.5.11' "$tmp/mismatch"
+bash "$build" --check > "$tmp/bundled"
+grep -Fq "STATUS: up to date, already built: $pkg" "$tmp/bundled"
+echo 'ok  custom OpenSSL caches are isolated and the runtime version must match'
+
+mkdir -p "$tmp/cgroup/memory"
+printf '%s\n' 1073741824 > "$tmp/cgroup/memory.max"
+[[ "$(default_jobs "$tmp/cgroup")" == 1 ]]
+printf 'max\n' > "$tmp/cgroup/memory.max"
+printf '%s\n' 2147483648 > "$tmp/cgroup/memory/memory.limit_in_bytes"
+[[ "$(default_jobs "$tmp/cgroup")" == 1 ]]
+echo 'ok  automatic compile jobs respect cgroup v1 and v2 memory limits'
+
+mkdir -p "$tmp/dist/v24.11.1"
+printf '%064d  node-v24.11.1.tar.gz\n' 0 > "$tmp/dist/v24.11.1/SHASUMS256.txt"
+NODE_VERSION='' NODE_INDEX_URL="file://$root/tests/fixtures/node-workflow/index.json" \
+  bash "$build" --check > "$tmp/latest" 2>&1
+grep -Fq 'latest Node.js v24 release: v24.11.1' "$tmp/latest"
+echo 'ok  local stable selection uses the same index rule as hosted planning'

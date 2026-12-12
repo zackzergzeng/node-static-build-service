@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check nodejs.org for the newest stable release of NODE_MAJOR and, when this
 # architecture has no static build of it yet, build a fully static node
-# (--enable-static --fully-static, musl) in place. Runs inside the
+# (--fully-static, musl) in place. Runs inside the
 # node-static-build-service container; every build dependency is installed by
 # the Dockerfile, so nothing is installed at run time.
 #
@@ -49,6 +49,7 @@ Environment:
                            also forces the -local name and is not published.
   OPENSSL_VERSION          Replace the bundled OpenSSL (downloaded and
                            SHA256-checked from the OpenSSL GitHub release).
+                           Uses OUTPUT_ROOT/openssl-<version>/ for this build.
                            Unset: keep the OpenSSL shipped with Node.js.
   SKIP_GPG_VERIFY=1        Skip GPG verification of SHASUMS256.txt (warns).
   NODE_KEYRING             Local Node.js release keyring (.kbx). Default: download
@@ -66,15 +67,15 @@ Environment:
                            Unset: keep artifacts local only. Creates a GitHub
                            Release tagged node-v<version> if needed (not marked
                            "Latest"), then uploads the tarball, .sha256,
-                           .manifest.json and .asc (if present). Existing assets are never
+                           .manifest.json and .asc (when signing). Existing assets are never
                            overwritten. x64 and arm64 hosts append to the same
                            release.
   GH_TOKEN                 Fine-grained PAT with Contents: Read and write.
                            Read by the gh CLI from the environment; never
                            written to the repository. GITHUB_TOKEN is also
                            accepted.
-  SIGN_KEY_ID              If set and the secret key is in GNUPGHOME, write a
-                           detached armored signature (*.tar.xz.asc).
+  SIGN_KEY_ID              When set, require a verified detached signature
+                           (*.tar.xz.asc) from this key before publication.
   GNUPGHOME                Signing keyring directory (gpg default if unset).
                            Mount it into the container; mode 700.
 USAGE
@@ -99,6 +100,9 @@ case "${1:-}" in
 esac
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -d "${script_dir}/.github/scripts" ]]; then script_dir+=/.github/scripts; fi
+# shellcheck source=.github/scripts/node-common.sh
+source "$script_dir/node-common.sh"
 DATA_DIR="${DATA_DIR:-/data}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-${DATA_DIR}/output}"
 WORK_DIR="${WORK_DIR:-${DATA_DIR}/work}"
@@ -124,43 +128,17 @@ ts() { date '+%Y-%m-%d %H:%M:%S %Z'; }
 log() { echo "$(ts) $*"; }
 die() { echo "$(ts) ERROR: $*" >&2; exit 1; }
 
-# Flags other than --prefix. The default passes no Corepack flag, so Node
-# keeps its own default. --with-corepack is never passed. WITHOUT_COREPACK=1
-# is accepted only when --without-corepack is still a real option.
-select_configure_args() {
-  local help="$1"
-  [[ -n "${help}" ]] || die "configure --help produced no output"
-  configure_args=(--enable-static --fully-static)
-  if [[ "${WITHOUT_COREPACK}" == "1" ]]; then
-    if [[ "${help}" == *"--without-corepack"* ]]; then
-      configure_args+=(--without-corepack)
-    else
-      die "WITHOUT_COREPACK=1 is not supported by this Node configure (no --without-corepack). Node 26 leaves Corepack off unless --with-corepack is passed, and this build does not pass --with-corepack."
-    fi
-  fi
-  if [[ "${WITHOUT_NPM}" == "1" ]]; then
-    if [[ "${help}" == *"--without-npm"* ]]; then
-      configure_args+=(--without-npm)
-    else
-      die "WITHOUT_NPM=1 is not supported by this Node configure (no --without-npm)"
-    fi
-  fi
-}
-
-# canonical: default full distribution, archive node-<version>-linux-<arch>.
-# local: an explicit exclusion. That tree must not use the canonical name.
-distribution_scope() {
-  if [[ "${WITHOUT_NPM}" == "0" && "${WITHOUT_COREPACK}" == "0" ]]; then
-    printf '%s\n' canonical
-  else
-    printf '%s\n' local
-  fi
-}
+# shellcheck source=.github/scripts/node-build.sh
+source "$script_dir/node-build.sh"
 
 [[ "${NODE_MAJOR}" =~ ^[0-9]+$ ]] || die "NODE_MAJOR must be an integer"
 [[ -z "${NODE_VERSION}" || "${NODE_VERSION}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   die "NODE_VERSION must look like v24.22.3"
 [[ "${KEYRING_MAX_AGE_DAYS}" =~ ^[0-9]+$ ]] || die "KEYRING_MAX_AGE_DAYS must be an integer"
+if [[ -n "$OPENSSL_VERSION" ]]; then
+  [[ "$OPENSSL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "OPENSSL_VERSION must look like 3.5.10"
+  OUTPUT_ROOT+="/openssl-${OPENSSL_VERSION}"
+fi
 if [[ -n "${WITH_NPM+x}" ]]; then
   die "WITH_NPM is not supported; use WITHOUT_NPM=0 or WITHOUT_NPM=1"
 fi
@@ -217,9 +195,7 @@ download() {
 
 find_latest() {
   curl --fail --location --silent --show-error --retry 3 --connect-timeout 30 "${INDEX_URL}" |
-    jq -r --arg major "${NODE_MAJOR}" '
-      first(.[] | select((.version | test("^v" + $major + "\\.[0-9]+\\.[0-9]+$"))
-                         and ((.files // []) | index("src") != null)) | .version) // empty'
+    select_version "${NODE_MAJOR}"
 }
 
 # Prints the keyring path to use.
@@ -288,207 +264,6 @@ expected_sha() {
   awk -v n="${name}" '$2 == n { print tolower($1); exit }' "${sums}"
 }
 
-default_jobs() {
-  local cpus mem_kb by_mem
-  cpus="$(nproc 2>/dev/null || echo 2)"
-  mem_kb="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 0)"
-  by_mem=$(( mem_kb / 2097152 ))
-  (( by_mem >= 1 )) || by_mem=1
-  (( cpus < by_mem )) && echo "${cpus}" || echo "${by_mem}"
-}
-
-# --- Build steps --------------------------------------------------------------
-# These use the globals set before the build: version, archive, ossl,
-# source_dir, staging, build_log, JOBS, WITHOUT_NPM, OPENSSL_VERSION and
-# OPENSSL_CONFIG_ARCH. prepare_source selects node_changelog.
-# verify_static sets runtime_openssl and npm_version.
-
-# The image provides every tool; fail early with a clear message if not.
-check_build_tools() {
-  local tool missing=()
-  for tool in make gcc g++ python3 tar readelf file; do
-    command -v "${tool}" >/dev/null 2>&1 || missing+=("${tool}")
-  done
-  if [[ -n "${OPENSSL_VERSION}" ]]; then
-    for tool in perl nasm; do
-      command -v "${tool}" >/dev/null 2>&1 || missing+=("${tool}")
-    done
-  fi
-  (( ${#missing[@]} == 0 )) ||
-    die "missing build tools: ${missing[*]} (rebuild the image from the Dockerfile)"
-}
-
-# Extract a fresh source tree; the archive was SHA256-checked after download.
-prepare_source() {
-  local major="${version#v}" file
-  log "[1/5] extracting a fresh node-${version} source tree"
-  rm -rf "${source_dir}"
-  tar --no-same-owner -xzf "${archive}" -C "${WORK_DIR}" || die "failed to extract ${archive}"
-  [[ -d "${source_dir}" ]] || die "node archive did not create ${source_dir}"
-
-  # Match Node's binary tarball rule. A pinned version can override NODE_MAJOR.
-  node_changelog="${source_dir}/doc/changelogs/CHANGELOG_V${major%%.*}.md"
-  [[ -f "${node_changelog}" ]] || node_changelog="${source_dir}/CHANGELOG.md"
-  for file in "${source_dir}/README.md" "${node_changelog}" "${source_dir}/LICENSE"; do
-    [[ -f "${file}" && -s "${file}" ]] || die "missing or empty source file: ${file}"
-  done
-}
-
-replace_openssl() {
-  if [[ -z "${OPENSSL_VERSION}" ]]; then
-    log "[2/5] OPENSSL_VERSION is unset; keeping the OpenSSL shipped with Node.js"
-    return 0
-  fi
-  log "[2/5] replacing bundled OpenSSL with ${OPENSSL_VERSION}"
-  local actual
-  cd "${source_dir}"
-  rm -rf deps/openssl/openssl
-  tar --no-same-owner -xzf "${ossl}" -C deps/openssl || die "failed to extract ${ossl}"
-  [[ -d "deps/openssl/openssl-${OPENSSL_VERSION}" ]] ||
-    die "OpenSSL archive did not contain openssl-${OPENSSL_VERSION}"
-  mv "deps/openssl/openssl-${OPENSSL_VERSION}" deps/openssl/openssl
-
-  # Node release archives are not Git repositories; neutralize the `git clean`
-  # call so header regeneration can finish successfully.
-  # shellcheck disable=SC2016  # $src_dir is literal Perl text
-  sed -i 's/"git clean -f $src_dir"/"true"/' deps/openssl/config/generate_gypi.pl
-
-  # OpenSSL's NASM preprocessor expects percent-prefixed conditionals.
-  sed -i 's/#ifdef/%ifdef/g; s/#endif/%endif/g' \
-    deps/openssl/openssl/crypto/perlasm/x86asm.pl
-
-  # Do not run `make clean` here: it removes Node's pre-generated OpenSSL
-  # configs for other architectures and breaks GYP.
-  make -C deps/openssl/config "${OPENSSL_CONFIG_ARCH}" generate_headers
-
-  actual="$(awk -F= '/^(MAJOR|MINOR|PATCH)=/{printf "%s%s", separator, $2; separator="."}' \
-    deps/openssl/openssl/VERSION.dat)"
-  [[ "${actual}" == "${OPENSSL_VERSION}" ]] ||
-    die "bundled OpenSSL is ${actual}, expected ${OPENSSL_VERSION}"
-}
-
-compile_node() {
-  local help
-  cd "${source_dir}"
-  help="$(./configure --help 2>&1)" || die "could not read ./configure --help"
-  select_configure_args "${help}"
-  configure_args+=(--prefix="${staging}")
-  if [[ "${WITHOUT_NPM}" == "0" ]]; then
-    log "[3/5] configuring (npm: installing the copy bundled with Node.js)"
-  else
-    log "[3/5] configuring (npm: skipped)"
-  fi
-  log "configure arguments: ${configure_args[*]}"
-  ./configure "${configure_args[@]}"
-
-  log "[4/5] compiling with JOBS=${JOBS}; compiler output goes to ${build_log}"
-  if ! make -j"${JOBS}" install >"${build_log}" 2>&1; then
-    tail -n 200 "${build_log}" >&2
-    die "Node.js build failed; full log: ${build_log}"
-  fi
-}
-
-# npm and npx are symlinks into the bundled npm tree. Their scripts use
-# #!/usr/bin/env node, so the packaged bin directory has to be first on PATH.
-require_npm_layout() {
-  local root="$1" launcher target cli shebang resolved
-  [[ -f "${root}/lib/node_modules/npm/package.json" ]] ||
-    die "npm package.json not found"
-  [[ -f "${root}/lib/node_modules/npm/LICENSE" ]] ||
-    die "npm LICENSE not found under lib/node_modules/npm"
-  for launcher in npm npx; do
-    [[ -L "${root}/bin/${launcher}" ]] || die "bin/${launcher} is not a symlink"
-    target="$(readlink "${root}/bin/${launcher}")"
-    [[ "${target}" == "../lib/node_modules/npm/bin/${launcher}-cli.js" ]] ||
-      die "bin/${launcher} points at ${target}"
-    cli="${root}/lib/node_modules/npm/bin/${launcher}-cli.js"
-    [[ -f "${cli}" && -x "${cli}" ]] || die "missing or non-executable CLI: ${cli}"
-    shebang="$(head -n 1 "${cli}")"
-    [[ "${shebang}" == "#!/usr/bin/env node" ]] ||
-      die "${cli} shebang is '${shebang}', expected #!/usr/bin/env node"
-  done
-  resolved="$(PATH="${root}/bin:/usr/bin:/bin" command -v node)" ||
-    die "packaged node is not executable"
-  [[ "${resolved}" == "${root}/bin/node" ]] ||
-    die "PATH would run ${resolved} instead of ${root}/bin/node"
-}
-
-assert_package_complete() {
-  local root="$1" file
-  [[ -x "${root}/bin/node" ]] ||
-    die "incomplete package at ${root}: missing bin/node. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
-  [[ -s "${root}/LICENSE" && -s "${root}/NOTICE" ]] ||
-    die "incomplete package at ${root}: missing LICENSE or NOTICE. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
-  # Older caches predate the two upstream docs. New builds and extracted
-  # workflow artifacts must always contain both.
-  if [[ "${2:-}" != cached || -e "${root}/README.md" || -e "${root}/CHANGELOG.md" ]]; then
-    for file in README.md CHANGELOG.md; do
-      [[ -f "${root}/${file}" && -s "${root}/${file}" && ! -L "${root}/${file}" ]] ||
-        die "incomplete package at ${root}: missing or invalid ${file}"
-    done
-  fi
-  if [[ -d "${root}/lib/node_modules/corepack" || -L "${root}/bin/corepack" || -e "${root}/bin/corepack" ]]; then
-    [[ -x "${root}/bin/corepack" && "$(readlink "${root}/bin/corepack")" == ../lib/node_modules/corepack/dist/corepack.js ]] ||
-      die "incomplete package at ${root}: missing or broken bin/corepack launcher"
-  fi
-  if [[ "${WITHOUT_NPM}" == "0" ]]; then
-    require_npm_layout "${root}"
-    [[ -s "${root}/LICENSE.npm" ]] ||
-      die "incomplete package at ${root}: missing LICENSE.npm. Remove this directory and rebuild. It will not be reused or published over an existing release asset."
-  fi
-}
-
-verify_static() {
-  log "[5/5] verifying versions and static linkage"
-  local node_bin="${staging}/bin/node" expected_npm corepack cli actual
-  actual="$("${node_bin}" --version)" || die "node --version failed"
-  [[ "${actual}" == "${version}" ]] ||
-    die "unexpected Node.js version: ${actual}, expected ${version}"
-  runtime_openssl="$("${node_bin}" -p 'process.versions.openssl')"
-  if [[ -n "${OPENSSL_VERSION}" ]]; then
-    [[ "${runtime_openssl}" == "${OPENSSL_VERSION}" ]] ||
-      die "unexpected runtime OpenSSL ${runtime_openssl}, expected ${OPENSSL_VERSION}"
-  fi
-  corepack="$("${node_bin}" -p 'process.config.variables.node_install_corepack')"
-  if [[ "${corepack}" == true && ! -x "${staging}/bin/corepack" ]]; then
-    die "configured to install Corepack but bin/corepack is missing"
-  fi
-  if [[ "${WITHOUT_NPM}" == "0" ]]; then
-    expected_npm="$(jq -er .version "${source_dir}/deps/npm/package.json")"
-    # npm and npx start with #!/usr/bin/env node. This PATH puts the packaged
-    # node first, ahead of any node installed on the host.
-    for cli in npm npx; do
-      actual="$(PATH="${staging}/bin:/usr/bin:/bin" "${staging}/bin/${cli}" --version)" ||
-        die "${cli} --version failed"
-      [[ "${actual}" == "${expected_npm}" ]] ||
-        die "unexpected ${cli} version: ${actual}, expected ${expected_npm}"
-    done
-    npm_version="${expected_npm}"
-  fi
-  local program_headers dynamic_section
-  program_headers="$(readelf -lW "${node_bin}")"
-  dynamic_section="$(readelf -dW "${node_bin}")"
-  if grep -qw INTERP <<< "${program_headers}"; then
-    die "binary contains a dynamic program interpreter"
-  fi
-  if grep -q '(NEEDED)' <<< "${dynamic_section}"; then
-    die "binary contains a dynamic library dependency"
-  fi
-  file "${node_bin}"
-}
-
-# Corepack is installed under lib/ independently of npm on Node 22 and 24.
-prune_output() {
-  local entry base
-  for entry in "${staging}"/*; do
-    [[ -e "${entry}" || -L "${entry}" ]] || continue
-    base="$(basename "${entry}")"
-    [[ "${base}" == bin ]] && continue
-    [[ "${base}" == lib && ( "${WITHOUT_NPM}" == "0" || -d "${entry}/node_modules/corepack" ) ]] && continue
-    rm -rf "${entry}"
-  done
-}
-
 if [[ "${CHECK_PACKAGE_LAYOUT}" -eq 1 ]]; then
   assert_package_complete "${PACKAGE_LAYOUT_DIR}"
   exit 0
@@ -514,8 +289,20 @@ fi
 final_dir="${OUTPUT_ROOT}/${name}"
 package="${OUTPUT_ROOT}/${name}.tar.xz"
 
+write_missing_sidecars() {
+  local hash="$1"
+  if [[ ! -e "${package}.sha256" ]]; then
+    printf '%s  %s.tar.xz\n' "$hash" "$name" > "${package}.sha256.tmp"
+    mv -f "${package}.sha256.tmp" "${package}.sha256"
+  fi
+  if [[ "$distribution_scope" == canonical && ! -e "${package}.manifest.json" ]]; then
+    metadata manifest "${name}.tar.xz" "$hash" > "${package}.manifest.json.tmp"
+    mv -f "${package}.manifest.json.tmp" "${package}.manifest.json"
+  fi
+}
+
 pack_output() {
-  local tmp="${OUTPUT_ROOT}/.${name}.tar.xz.tmp"
+  local tmp="${OUTPUT_ROOT}/.${name}.tar.xz.tmp" hash
   rm -f "${tmp}"
   tar -C "${OUTPUT_ROOT}" -cJf "${tmp}" "${name}"
   if [[ -e "${package}.asc" ]] && ! cmp -s "${tmp}" "${package}"; then
@@ -524,78 +311,31 @@ pack_output() {
   # A stopped pack must leave the cache eligible for repair on the next run.
   rm -f "${package}.sha256" "${package}.manifest.json"
   mv -f "${tmp}" "${package}"
-  (cd "${OUTPUT_ROOT}" && sha256sum "${name}.tar.xz" > "${name}.tar.xz.sha256.tmp" &&
-     mv -f "${name}.tar.xz.sha256.tmp" "${name}.tar.xz.sha256")
-  if [[ "${distribution_scope}" == "canonical" ]]; then
-    jq -n \
-      --arg archive "$(basename "${package}")" \
-      --arg sha "$(awk 'NR==1 { print tolower($1) }' "${package}.sha256")" \
-      '{distribution:"full", archive:$archive, sha256:$sha, npm:true, npx:true,
-        licenses:["LICENSE","LICENSE.npm","NOTICE"]}' \
-      > "${package}.manifest.json.tmp"
-    mv -f "${package}.manifest.json.tmp" "${package}.manifest.json"
-  fi
-  log "packed: ${package} ($(cut -d' ' -f1 "${package}.sha256"))"
-}
-
-# Use the verified Node source tree, including for local builds without npm.
-add_distribution_files() {
-  local dest="$1"
-  cp "${source_dir}/LICENSE" "${source_dir}/README.md" "${dest}/"
-  cp "${node_changelog}" "${dest}/CHANGELOG.md"
-  if [[ "${WITHOUT_NPM}" == "0" ]]; then
-    cp "${dest}/lib/node_modules/npm/LICENSE" "${dest}/LICENSE.npm"
-  fi
-
-  cat > "${dest}/NOTICE" <<'NOTICE'
-This archive is an unofficial community build of Node.js, produced by
-node-static-build-service:
-
-  https://github.com/zackzergzeng/node-static-build-service
-
-It is not affiliated with, endorsed by, or sponsored by the OpenJS
-Foundation or the Node.js project.
-
-This node binary is fully statically linked (--enable-static
---fully-static). It cannot load native addons.
-
-License texts for Node.js and its bundled components are in the LICENSE
-file in this directory. A full archive also includes npm's license in
-LICENSE.npm (and at lib/node_modules/npm/LICENSE). npm and npx are
-JavaScript scripts run by bin/node through #!/usr/bin/env node; they are
-not static executables. Put this archive's bin directory first on PATH.
-Corepack follows this Node.js version's default install. This build does
-not pass --with-corepack and does not download yarn or pnpm.
-WITHOUT_COREPACK=1 is a local exclusion only, and only where configure
-still accepts --without-corepack. This build does not include the TC39
-Temporal JavaScript API.
-NOTICE
+  hash="$(file_sha "$package")"
+  write_missing_sidecars "$hash"
+  log "packed: ${package} (${hash})"
 }
 
 sign_package() {
-  [[ -n "${SIGN_KEY_ID}" ]] || return 0
-  if [[ -s "${package}.asc" ]]; then
-    log "signature already exists: ${package}.asc"
+  local signature="${package}.asc" tmp="${package}.asc.tmp"
+  if [[ -e "$signature" || -L "$signature" ]]; then
+    verify_local_signature "$package" "$signature" "$SIGN_KEY_ID" || {
+      log "ERROR: existing signature does not verify with the configured key: $signature"
+      return 1
+    }
+    log "verified existing signature: $signature"
     return 0
   fi
-  if ! command -v gpg >/dev/null 2>&1; then
-    log "WARNING: SIGN_KEY_ID is set but gpg is not installed"
-    return 1
-  fi
-  if ! gpg --batch --list-secret-keys --with-colons "${SIGN_KEY_ID}" >/dev/null 2>&1; then
-    log "WARNING: SIGN_KEY_ID ${SIGN_KEY_ID} not found in ${GNUPGHOME:-~/.gnupg}"
-    return 1
-  fi
-  local tmp="${package}.asc.tmp"
-  rm -f "${tmp}"
+  rm -f "$tmp" || return 1
   if ! gpg --batch --yes --pinentry-mode loopback --detach-sign --armor \
-        -u "${SIGN_KEY_ID}" --output "${tmp}" "${package}"; then
-    rm -f "${tmp}"
-    log "WARNING: GPG signing of ${package} failed"
+        -u "$SIGN_KEY_ID" --output "$tmp" -- "$package" ||
+     ! verify_local_signature "$package" "$tmp" "$SIGN_KEY_ID"; then
+    rm -f "$tmp"
+    log "ERROR: failed to sign and verify $package with SIGN_KEY_ID"
     return 1
   fi
-  mv -f "${tmp}" "${package}.asc"
-  log "signed: ${package}.asc"
+  mv -f "$tmp" "$signature" || return 1
+  log "signed and verified: $signature"
 }
 
 gh_has_auth() {
@@ -605,93 +345,30 @@ gh_has_auth() {
   GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 gh auth status >/dev/null 2>&1
 }
 
-write_release_notes() {
-  local dest="$1" alpine_ver ossl
-  alpine_ver="$(cat /etc/alpine-release 2>/dev/null || echo unknown)"
-  ossl="${runtime_openssl:-}"
-  if [[ -z "${ossl}" && -x "${final_dir}/bin/node" ]]; then
-    ossl="$("${final_dir}/bin/node" -p 'process.versions.openssl' 2>/dev/null || true)"
-  fi
-  if [[ -z "${ossl}" && -n "${OPENSSL_VERSION}" ]]; then
-    ossl="${OPENSSL_VERSION}"
-  fi
-  [[ -n "${ossl}" ]] || ossl="the OpenSSL bundled with this Node.js release"
-
-  cat > "${dest}" <<NOTES
-This is an unofficial community build of Node.js ${version}, produced by
-[node-static-build-service](https://github.com/${PUBLISH_GITHUB_REPO}).
-
-It is **not affiliated with, endorsed by, or sponsored by** the OpenJS
-Foundation or the Node.js project.
-
-The \`node\` binary is fully statically linked (\`--enable-static --fully-static\`)
-and **cannot load native addons**. This canonical archive also contains the
-npm and npx bundled with this Node.js release. Those are JavaScript
-scripts, not static executables. Put the archive's \`bin\` directory first
-on \`PATH\` so \`#!/usr/bin/env node\` runs this \`node\`. Corepack follows
-that Node.js version's own default. This build does not pass
-\`--with-corepack\` and does not download yarn or pnpm. The TC39 Temporal
-JavaScript API is not included.
-
-Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${version}
-
-## Verify a download
-
-\`\`\`sh
-sha256sum -c node-${version}-linux-x64.tar.xz.sha256   # macOS: shasum -a 256 -c
-# If a .asc asset is present, import the project's public key, then:
-gpg --verify node-${version}-linux-x64.tar.xz.asc node-${version}-linux-x64.tar.xz
-\`\`\`
-
-Replace \`x64\` with \`arm64\` as needed. A \`.manifest.json\` asset records
-that this archive is a full distribution and repeats its sha256. An older
-asset with the same tar name but no manifest is not treated as this package
-and is not overwritten. \`WITHOUT_NPM=1\` and \`WITHOUT_COREPACK=1\` stay on
-the build machine under a \`-local\` name and are not uploaded here.
-
-## Build
-
-- Alpine: ${alpine_ver}
-- OpenSSL: ${ossl}
-- Architecture is in the asset filename (\`linux-x64\` or \`linux-arm64\`)
-
-x64 and arm64 builders append their assets to this same release.
-NOTES
-}
-
 publish_artifacts() {
-  local publisher="${script_dir}/node-release.sh" notes result rc=0
-  if [[ ! -f "${publisher}" ]]; then
-    publisher="${script_dir}/.github/scripts/node-release.sh"
+  local result openssl="${runtime_openssl:-}"
+  if [[ -z "$openssl" ]]; then
+    openssl="$("${final_dir}/bin/node" -p 'process.versions.openssl')" || return 1
   fi
-  notes="$(mktemp "${WORK_DIR}/release-notes.XXXXXX")" || return 1
-  if write_release_notes "${notes}"; then
-    result="$(bash "${publisher}" publish --self-hosted --repo "${PUBLISH_GITHUB_REPO}" \
-      --version "${version}" --arch "${ARCH}" --assets-dir "${OUTPUT_ROOT}" --notes-file "${notes}")" || rc=$?
-  else
-    rc=1
-  fi
-  rm -f "${notes}"
-  [[ "${rc}" == 0 ]] || return "${rc}"
-  case "${result}" in
+  result="$(BUILD_OPENSSL="$openssl" bash "${script_dir}/node-release.sh" publish --self-hosted \
+    --repo "$PUBLISH_GITHUB_REPO" --version "$version" --arch "$ARCH" --assets-dir "$OUTPUT_ROOT")" ||
+    return 1
+  case "$result" in
     uploaded) LAST_PUBLISH_UPLOADED=1 ;;
     present) ;;
-    *) log "WARNING: unexpected publisher result: ${result}"; return 1 ;;
+    *) log "unexpected publisher result: $result"; return 1 ;;
   esac
 }
 
-# Sign and/or publish after a successful pack. Failures are logged and
-# notified; local artifacts are never deleted. Also chowns finished output
-# when OUTPUT_UID is set.
+# A requested signature is mandatory. Keep local files on failure and make
+# the process exit status reflect the failed operation, including cache hits.
 maybe_sign_and_publish() {
-  local files release_url
-  LAST_PUBLISH_RC=0
+  local -a files
+  local failed=0
   LAST_PUBLISH_UPLOADED=0
-
-  if [[ -n "${SIGN_KEY_ID}" ]]; then
-    if ! sign_package; then
-      notify "signing failed: ${name}; local artifact kept: ${package}"
-    fi
+  if [[ -n "$SIGN_KEY_ID" ]] && ! sign_package; then
+    notify "signing failed: ${name}; publication stopped, local artifact kept: ${package}"
+    failed=1
   fi
 
   if [[ -n "${OUTPUT_UID:-}" ]]; then
@@ -702,31 +379,82 @@ maybe_sign_and_publish() {
       log "WARNING: chown failed"
   fi
 
-  if [[ -n "${PUBLISH_GITHUB_REPO}" && "${distribution_scope}" == local ]]; then
+  (( failed == 0 )) || return 1
+  [[ -n "$PUBLISH_GITHUB_REPO" ]] || return 0
+  if [[ "$distribution_scope" == local ]]; then
     log "keeping ${name} local because package exclusions are set"
-  elif [[ -n "${PUBLISH_GITHUB_REPO}" ]]; then
-    release_url="https://github.com/${PUBLISH_GITHUB_REPO}/releases/tag/node-${version}"
-    if publish_artifacts; then
-      LAST_PUBLISH_RC=0
-      log "publish complete: ${release_url}"
-    else
-      LAST_PUBLISH_RC=1
-      log "WARNING: publish failed; local artifacts kept: ${package}"
-      notify "publish failed: ${name}; local artifact kept: ${package}"
-    fi
+    return 0
   fi
+  if ! publish_artifacts; then
+    log "ERROR: publish failed; local artifacts kept: ${package}"
+    notify "publish failed: ${name}; local artifact kept: ${package}"
+    return 1
+  fi
+  log "publish complete: https://github.com/${PUBLISH_GITHUB_REPO}/releases/tag/node-${version}"
 }
 
 cache_matches_options() {
   [[ -x "${final_dir}/bin/node" ]] || return 1
+  if [[ -n "$OPENSSL_VERSION" ]]; then
+    local actual
+    actual="$("${final_dir}/bin/node" -p 'process.versions.openssl')" ||
+      die "cannot read cached OpenSSL in ${final_dir}"
+    [[ "$actual" == "$OPENSSL_VERSION" ]] ||
+      die "cached OpenSSL ${actual} does not match ${OPENSSL_VERSION} in ${final_dir}"
+  fi
   [[ "${distribution_scope}" == canonical ]] ||
     [[ -f "${final_dir}/.build-options" && "$(<"${final_dir}/.build-options")" == "${local_options}" ]]
+}
+
+# Any existing evidence must agree with the tarball before a missing sidecar
+# can be recovered. With no evidence, pack again from the checked install tree.
+cache_complete() {
+  local hash file incomplete=0
+  local -a sidecars=("${package}.sha256")
+  cached_hash=""
+  if [[ ! -e "$package" && ! -L "$package" ]]; then
+    if [[ -n "$SIGN_KEY_ID" && ( -e "$package.asc" || -L "$package.asc" ) ]]; then
+      die "archive missing for existing signature: $package.asc; local files kept"
+    fi
+    return 1
+  fi
+  [[ -f "$package" && -s "$package" && ! -L "$package" ]] || die "invalid cached archive: $package"
+  hash="$(file_sha "$package")" || die "cannot read $package"
+  if [[ "$distribution_scope" == canonical ]]; then sidecars+=("${package}.manifest.json"); fi
+  for file in "${sidecars[@]}"; do
+    if [[ ! -e "$file" && ! -L "$file" ]]; then
+      incomplete=1
+      continue
+    fi
+    if [[ ! -f "$file" || -L "$file" ]] ||
+       ! metadata check "${package##*/}" "$hash" "${file##*/}" "$file"; then
+      die "cache conflict: ${file} does not match ${package}; local files kept"
+    fi
+    cached_hash="$hash"
+  done
+  (( incomplete == 1 )) || return 0
+  # A trusted detached signature can recover both missing sidecars. Never
+  # replace its original bytes with a repack from a different installation.
+  if [[ -n "$SIGN_KEY_ID" && ( -e "$package.asc" || -L "$package.asc" ) ]]; then
+    verify_local_signature "$package" "$package.asc" "$SIGN_KEY_ID" ||
+      die "existing signature does not verify with the configured key: $package.asc"
+    cached_hash="$hash"
+  fi
+  if [[ "$distribution_scope" == canonical && -n "$cached_hash" ]]; then
+    require_full_archive "$package"
+  fi
+  return 1
 }
 
 # --- Check only -------------------------------------------------------------
 if [[ "${CHECK_ONLY}" -eq 1 ]]; then
   if cache_matches_options; then
-    log "STATUS: up to date, already built: ${final_dir}/bin/node"
+    assert_package_complete "$final_dir" cached
+    if cache_complete; then
+      log "STATUS: up to date, already built: ${final_dir}/bin/node"
+    else
+      log "STATUS: built, packaging incomplete: ${final_dir}/bin/node"
+    fi
   else
     log "STATUS: new release, not built yet: ${final_dir}"
   fi
@@ -749,12 +477,15 @@ fi
 if cache_matches_options; then
   log "already built: ${final_dir}/bin/node"
   assert_package_complete "${final_dir}" cached
-  if [[ ! -s "${package}" || ! -s "${package}.sha256" ||
-        ( "${distribution_scope}" == canonical && ! -s "${package}.manifest.json" ) ]]; then
-    pack_output
+  if ! cache_complete; then
+    if [[ -n "$cached_hash" ]]; then
+      write_missing_sidecars "$cached_hash"
+    else
+      pack_output
+    fi
   fi
   maybe_sign_and_publish
-  if [[ -n "${PUBLISH_GITHUB_REPO}" && "${LAST_PUBLISH_RC}" -eq 0 && "${LAST_PUBLISH_UPLOADED}" -eq 1 ]]; then
+  if [[ "$LAST_PUBLISH_UPLOADED" == 1 ]]; then
     notify "published: ${name} to https://github.com/${PUBLISH_GITHUB_REPO}/releases/tag/node-${version} (sha256 $(cut -d' ' -f1 "${package}.sha256"))"
   fi
   exit 0
@@ -842,27 +573,24 @@ verify_static
 if [[ "${distribution_scope}" == local ]]; then
   printf '%s\n' "${local_options}" > "${staging}/.build-options"
 fi
-# If the process stops after switching trees, never reuse the previous tar.
-rm -f "${package}.sha256"
+# Invalidate every cache proof before switching trees.
+rm -f "${package}.sha256" "${package}.manifest.json"
 rm -rf "${final_dir}"
 mv "${staging}" "${final_dir}"
 log "built: ${final_dir}/bin/node (${version}, OpenSSL ${runtime_openssl}${npm_version:+, npm ${npm_version}}, ${ARCH})"
 
 pack_output
-maybe_sign_and_publish
+trap - EXIT
 
 # --- Clean up ---------------------------------------------------------------
 rm -rf "${source_dir}" "${sums}" "${sums}.asc"
 [[ "${KEEP_SOURCE}" == "1" ]] || rm -f "${archive}" "${WORK_DIR}"/openssl-*.tar.gz*
 
+maybe_sign_and_publish
 elapsed=$(( $(date +%s) - start_epoch ))
 log "SUCCESS: ${name} in $(( elapsed / 60 )) min"
 success_msg="build succeeded: ${name} in $(( elapsed / 60 )) min. artifact: ${package} (sha256 $(cut -d' ' -f1 "${package}.sha256"))"
 if [[ -n "${PUBLISH_GITHUB_REPO}" && "${distribution_scope}" == canonical ]]; then
-  if [[ "${LAST_PUBLISH_RC}" -eq 0 ]]; then
-    success_msg="${success_msg}; published to https://github.com/${PUBLISH_GITHUB_REPO}/releases/tag/node-${version}"
-  else
-    success_msg="${success_msg}; publish failed, local artifact kept"
-  fi
+  success_msg="${success_msg}; published to https://github.com/${PUBLISH_GITHUB_REPO}/releases/tag/node-${version}"
 fi
 notify "${success_msg}"

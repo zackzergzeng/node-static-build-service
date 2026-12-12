@@ -39,10 +39,11 @@ services:
       # and are created with --latest=false so they do not become "Latest".
       # PUBLISH_GITHUB_REPO: zackzergzeng/node-static-build-service
       # GH_TOKEN: ${GH_TOKEN}
-      # SIGN_KEY_ID: ABCDEF1234567890
+      # SIGN_KEY_ID: "FULL_SIGNING_KEY_FINGERPRINT"
       # GNUPGHOME: /gnupg
     volumes:
       # For a fixed host path, use /opt/node-static-build:/data
       # If the host is SELinux Enforcing, append :Z
       - ./data:/data
-      # - ./gnupg:/gnupg:ro
+      # Use a dedicated directory (mode 700). The GPG agent writes sockets here.
+      # - /opt/node-static-build/gnupg:/gnupg

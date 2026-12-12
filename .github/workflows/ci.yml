@@ -37,3 +37,18 @@ jobs:
         run: docker build -t node-static-build-service .
       - name: Container starts and --help works
         run: docker run --rm node-static-build-service check-and-build.sh --help
+      - name: Check automatic parallelism under a 1.5 GiB memory limit
+        run: |
+          docker run --rm --network none --memory=1536m node-static-build-service bash -euc '
+            source /usr/local/bin/node-build.sh
+            limit=/sys/fs/cgroup/memory.max
+            [[ -r "$limit" ]] || limit=/sys/fs/cgroup/memory/memory.limit_in_bytes
+            jobs="$(default_jobs)"
+            echo "CPUs=$(nproc) memory=$(cat "$limit") JOBS=$jobs"
+            [[ "$(<"$limit")" == 1610612736 && "$jobs" == 1 ]]
+          '
+      - name: Test self-hosted signing with the installed scripts
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e DATA_DIR=/tmp/data -v "$PWD/tests:/verify/tests:ro" \
+            node-static-build-service bash /verify/tests/self-hosted.sh /usr/local/bin/check-and-build.sh

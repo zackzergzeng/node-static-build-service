@@ -1,0 +1,73 @@
+name: Publish one static Node.js version
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      repair:
+        required: true
+        type: boolean
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      github.event_name != 'pull_request' && !github.event.inputs.node_version &&
+      github.workflow_ref == format('{0}/.github/workflows/build-node.yml@refs/heads/main', github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      sha256: ${{ steps.publish.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download this version's smoke-tested artifact
+        if: ${{ !inputs.repair }}
+        uses: actions/download-artifact@v4
+        with:
+          name: node-${{ inputs.version }}-linux-x64
+          path: dist
+
+      - name: Publish missing assets
+        id: publish
+        shell: bash
+        env:
+          REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          NODE_VERSION: ${{ inputs.version }}
+          REPAIR: ${{ inputs.repair }}
+        run: |
+          set -euo pipefail
+          [[ "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$REPAIR" == true ]]; then
+            # No local tar, so only verified remote metadata can be repaired.
+            dir="$(mktemp -d)"
+          else
+            dir=dist
+            tar="$dir/node-$NODE_VERSION-linux-x64.tar.xz"
+            [[ -s "$tar" && -s "$tar.sha256" && -s "$tar.manifest.json" ]]
+          fi
+          bash .github/scripts/node-release.sh publish \
+            --version "$NODE_VERSION" --repo "$GITHUB_REPOSITORY" \
+            --assets-dir "$dir" --signing-output "$GITHUB_OUTPUT"
+
+  sign:
+    needs: publish
+    if: needs.publish.result == 'success' && needs.publish.outputs.sha256 != ''
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/sign-node.yml
+    with:
+      version: ${{ inputs.version }}
+      sha256: ${{ needs.publish.outputs.sha256 }}

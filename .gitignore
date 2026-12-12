@@ -1,4 +1,7 @@
 /data/
+/gnupg/
+/.gnupg/
+__pycache__/
 *.log
 .DS_Store
 .env

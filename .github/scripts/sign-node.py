@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Sign a smoke-tested archive without sharing a key between Actions runs."""
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,15 +10,12 @@ import subprocess
 import sys
 import tempfile
 
+from node_metadata import check_metadata, sha256
+
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
-
-
-def sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def gh(*args):
@@ -68,16 +64,6 @@ def verify_identity(repo, signature, bundle):
                  "--deny-self-hosted-runners", "--format", "json", "--jq",
                  ".[].verificationResult.statement.subject[].name")
     require(subject == signature.name, "unexpected attestation subject")
-
-
-def check_metadata(archive, expected):
-    checksum = Path(f"{archive}.sha256").read_text(encoding="ascii")
-    require(checksum.splitlines() == [f"{expected}  {archive.name}"], "checksum mismatch")
-    data = json.loads(Path(f"{archive}.manifest.json").read_bytes())
-    require(isinstance(data, dict) and data.get("archive") == archive.name and data.get("distribution") == "full"
-            and data.get("sha256") == expected and data.get("npm") is True
-            and data.get("npx") is True and data.get("licenses") == ["LICENSE", "LICENSE.npm", "NOTICE"],
-            "invalid distribution manifest")
 
 
 class Release:

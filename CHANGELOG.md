@@ -19,6 +19,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The download verifier checks workflow identity, OpenPGP signature,
   public key, checksum and full-distribution manifest in one command.
 
+### Fixed
+
+- Each Node version publishes and signs independently. A missing checksum
+  or manifest can be restored without rebuilding or trusting a new digest
+  for signing. The plan warns about incomplete signing assets.
+- Self-hosted builders verify the configured signer and archive before
+  upload and return an error on signing or publication failure. The optional
+  Compose example uses a dedicated writable directory for the GPG agent.
+- Cache hits verify existing metadata. Explicit OpenSSL builds use a
+  separate `output/openssl-<version>/` directory and check the runtime version.
+
+### Changed
+
+- The builder, publisher and verifier share the manifest rules. Both build
+  paths select stable sources and generate release notes using shared code.
+- Automatic parallelism accounts for cgroup memory limits. Configure keeps
+  `--fully-static` and adds `--enable-static` only when upstream advertises it.
+
 ## [0.1.0] - 2026-12-12
 
 This Alpine service checks for new Node.js releases on a schedule and

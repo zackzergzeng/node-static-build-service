@@ -53,28 +53,9 @@ reset_remote() {
   printf '{"assets":[]}\n' > "$RELEASE_FIXTURE_DIR/$tag.json"
 }
 
-bundle() {
-  local payload="$1" tree="$tmp/tree/$name" digest
-  rm -rf "$tmp/tree"
-  mkdir -p "$tree/bin" "$tree/lib/node_modules/npm/bin"
-  printf '%s\n' "$payload" > "$tree/bin/node"
-  chmod +x "$tree/bin/node"
-  printf 'license\n' > "$tree/LICENSE"
-  printf 'license\n' > "$tree/LICENSE.npm"
-  printf 'notice\n' > "$tree/NOTICE"
-  printf 'license\n' > "$tree/lib/node_modules/npm/LICENSE"
-  printf '{"name":"npm","version":"1.0.0"}\n' > "$tree/lib/node_modules/npm/package.json"
-  for launcher in npm npx; do
-    printf '#!/usr/bin/env node\n' > "$tree/lib/node_modules/npm/bin/$launcher-cli.js"
-    chmod +x "$tree/lib/node_modules/npm/bin/$launcher-cli.js"
-    ln -s "../lib/node_modules/npm/bin/$launcher-cli.js" "$tree/bin/$launcher"
-  done
-  tar -C "$tmp/tree" -cJf "$local_dir/$archive" "$name"
-  digest="$(sha256sum < "$local_dir/$archive" | awk '{print $1}')"
-  printf '%s  %s\n' "$digest" "$archive" > "$local_dir/$archive.sha256"
-  jq -n --arg hash "$digest" --arg archive "$archive" \
-    '{archive:$archive,sha256:$hash,distribution:"full",npm:true,npx:true}' > "$local_dir/$archive.manifest.json"
-}
+# shellcheck source=tests/package-fixture.sh
+source "$root/tests/package-fixture.sh"
+bundle() { pack_asset "$local_dir" "$version" "$1"; }
 
 publish() {
   bash "$script" publish --repo example/builds --version "$version" --assets-dir "$local_dir"
@@ -102,12 +83,19 @@ unset FAIL_UPLOAD
 
 bundle second
 [[ "$(awk '{print $1}' "$local_dir/$archive.sha256")" != "$first_hash" ]]
+must_fail bash "$script" publish --self-hosted --repo example/builds --version "$version" --assets-dir "$local_dir"
+grep -Fq "existing archive has different bytes" "$tmp/rejected.err"
+[[ ! -e "$files/$archive.sha256" && ! -e "$files/$archive.manifest.json" ]]
 [[ "$(publish)" == uploaded ]]
 [[ "$(jq -r .sha256 "$files/$archive.manifest.json")" == "$first_hash" ]]
 [[ "$(awk '{print $1}' "$files/$archive.sha256")" == "$first_hash" ]]
 [[ "$(sha256sum < "$files/$archive" | awk '{print $1}')" == "$first_hash" ]]
 [[ -z "$(plan)" && "$(publish)" == present ]]
 echo "ok  interrupted upload resumes against the original archive after a different rebuild"
+
+must_fail bash "$script" publish --self-hosted --repo example/builds --version "$version" --assets-dir "$local_dir"
+grep -Fq "existing archive has different bytes" "$tmp/rejected.err"
+echo "ok  self-hosted output with different bytes cannot report a successful upload"
 
 printf 'signature for second build\n' > "$local_dir/$archive.asc"
 must_fail publish
@@ -140,13 +128,7 @@ unset FAIL_UPLOAD
 [[ -s "$files/$archive.sha256" && ! -e "$files/$archive.manifest.json" ]]
 [[ "$(publish)" == uploaded ]]
 [[ "$(publish)" == present ]]
-printf 'signature A\n' > "$local_dir/$archive.asc"
-[[ "$(publish)" == uploaded ]]
-[[ "$(publish)" == present ]]
-printf 'signature B\n' > "$local_dir/$archive.asc"
-must_fail publish
-[[ "$(cat "$files/$archive.asc")" == "signature A" ]]
-echo "ok  retry after checksum upload and identical signature upload are idempotent"
+echo "ok  retry after checksum upload is idempotent"
 
 reset_remote
 rm -f "$local_dir/$archive.asc"
@@ -170,29 +152,104 @@ if cmp -s "$files/$archive.manifest.json" "$local_dir/$archive.manifest.json"; t
 [[ "$(publish)" == present ]]
 echo "ok  a simultaneous manifest upload with equivalent JSON is idempotent"
 
-# Run the real Actions publisher against the offline fixture. Only planned
-# archives can reach the signing matrix, and the hash must come from the tar.
-mkdir -p "$tmp/run/dist/$name"
-cp "$local_dir/$archive"{,.sha256,.manifest.json} "$tmp/run/dist/$name/"
+# A manifest that the signer cannot accept must never be published.
+reset_remote
+cp "$local_dir/$archive.manifest.json" "$tmp/valid-manifest"
+for changes in 'del(.licenses)' '.npm = 1' '.licenses = ["LICENSE"]' '.sha256 |= ascii_upcase'; do
+  jq "$changes" "$tmp/valid-manifest" > "$local_dir/$archive.manifest.json"
+  must_fail publish
+  [[ -z "$(ls -A "$files")" ]]
+done
+cp "$tmp/valid-manifest" "$local_dir/$archive.manifest.json"
+echo "ok  the publisher and signer require the same manifest fields and types"
+
+# Run the actual Actions shell steps. GitHub starts each publisher in a
+# separate workspace and only supplies its own named artifact.
+mkdir -p "$tmp/run/dist"
 ln -s "$root/.github" "$tmp/run/.github"
 cd "$tmp/run"
-python3 - <<'PY' > publish.sh
+python3 - <<'PY'
+from pathlib import Path
 import yaml
-with open(".github/workflows/build-node.yml", encoding="utf-8") as stream:
-    steps = yaml.safe_load(stream)["jobs"]["release"]["steps"]
-print(next(s["run"] for s in steps if s.get("id") == "publish"))
+
+for workflow, job, step in (("build-node", "plan", "decide"), ("publish-node", "publish", "publish")):
+    doc = yaml.safe_load(Path(f".github/workflows/{workflow}.yml").read_text())
+    steps = doc["jobs"][job]["steps"]
+    Path(f"{step}.sh").write_text(next(s["run"] for s in steps if s.get("id") == step))
 PY
 export GITHUB_OUTPUT="$tmp/outputs" GITHUB_REPOSITORY=example/builds
-export PLANNED='["v26.13.1"]'
+export NODE_VERSION="$version" REPAIR=false
+cp "$local_dir/$archive"{,.sha256,.manifest.json} dist/
+NODE_VERSION=v26.13.1 must_fail bash publish.sh
+printf 'untrusted signature\n' > "dist/$archive.asc"
 must_fail bash publish.sh
-PLANNED="$(jq -cn --arg v "$version" '[$v]')"
-printf 'untrusted signature\n' > "dist/$name/$archive.asc"
-must_fail bash publish.sh
-rm "dist/$name/$archive.asc"
-[[ ! -s "$GITHUB_OUTPUT" ]]
+rm "dist/$archive.asc"
+[[ ! -s "$GITHUB_OUTPUT" && ! -s "$files/$archive" ]]
 bash publish.sh
-output="$(cat "$GITHUB_OUTPUT")"
-[[ "$output" == archives=* ]]
-jq -e --arg version "$version" --arg hash "$(sha256sum < "$local_dir/$archive" | cut -d' ' -f1)" \
-  '. == [{version:$version,sha256:$hash}]' <<< "${output#archives=}" >/dev/null
-echo "ok  only planned archives and their tested digests reach the signing workflow"
+expected="$(sha256sum < "$local_dir/$archive" | cut -d' ' -f1)"
+[[ "$(cat "$GITHUB_OUTPUT")" == "sha256=$expected" ]]
+echo "ok  only this version's tested digest reaches its signing job"
+
+# A second version stops after the tar upload. Its empty signing output must
+# have no bearing on the approval already emitted for the first version.
+other=v22.21.1
+other_archive="node-$other-linux-x64.tar.xz"
+printf '200\n' > "$RELEASE_FIXTURE_DIR/node-$other.http"
+printf '{"assets":[]}\n' > "$RELEASE_FIXTURE_DIR/node-$other.json"
+pack_asset dist "$other" 'previously tested'
+other_hash="$(sha256sum < "dist/$other_archive" | cut -d' ' -f1)"
+NODE_VERSION="$other" GITHUB_OUTPUT="$tmp/other" FAIL_UPLOAD="$other_archive.sha256" must_fail bash publish.sh
+[[ ! -s "$tmp/other" && -s "$files/$other_archive" && "$(cat "$GITHUB_OUTPUT")" == "sha256=$expected" ]]
+echo "ok  a failed second publisher cannot suppress another version's signing input"
+
+# The real plan step must keep a repair out of the compile matrix.
+printf '[{"version":"%s","files":["src"]},{"version":"%s","files":["src"]}]\n' \
+  "$version" "$other" > "$tmp/index.json"
+run_decide() (
+  export REPO_PRIVATE=false NODE_VERSION='' MAJOR_INPUT=all DEFAULT_BRANCH=main
+  export GITHUB_REF=refs/heads/main GITHUB_OUTPUT="$tmp/plan" RUNNER_TEMP="$tmp"
+  : > "$GITHUB_OUTPUT"
+  # Inject just the fixture index into the regular release CLI.
+  # shellcheck disable=SC2329  # Invoked by the sourced workflow step.
+  bash() { command bash "$@" --index "$tmp/index.json"; }
+  # shellcheck disable=SC1091
+  source ./decide.sh
+)
+run_decide > "$tmp/plan.log" 2>&1
+grep -Fxq 'has_work=false' "$tmp/plan"
+grep -Fxq 'versions=[]' "$tmp/plan"
+grep -Fxq "releases=[{\"version\":\"$other\",\"repair\":true}]" "$tmp/plan"
+grep -Fq 'missing signing assets' "$tmp/plan.log"
+echo "ok  a metadata-only repair skips compilation and missing signatures stay visible"
+
+printf '404\n' > "$RELEASE_FIXTURE_DIR/node-v26.0.0.http"
+jq '. + [{"version":"v26.0.0","files":["src"]}]' "$tmp/index.json" > "$tmp/mixed"
+mv "$tmp/mixed" "$tmp/index.json"
+run_decide > "$tmp/plan.log" 2>&1
+grep -Fxq 'has_work=true' "$tmp/plan"
+grep -Fxq 'versions=["v26.0.0"]' "$tmp/plan"
+grep -Fxq "releases=[{\"version\":\"v26.0.0\",\"repair\":false},{\"version\":\"$other\",\"repair\":true}]" "$tmp/plan"
+echo "ok  a mixed plan builds only the new version and repairs the partial release independently"
+
+# Repair is against the remote archive even when another build exists.
+pack_asset dist "$other" 'different rebuild'
+NODE_VERSION="$other" REPAIR=true GITHUB_OUTPUT="$tmp/other" must_fail bash publish.sh
+grep -Fq 'original smoke-tested SHA-256' "$tmp/rejected.err"
+[[ ! -s "$tmp/other" && "$(jq -r .sha256 "$files/$other_archive.manifest.json")" == "$other_hash" ]]
+[[ "$(awk '{print $1}' "$files/$other_archive.sha256")" == "$other_hash" ]]
+NODE_VERSION="$other" GITHUB_OUTPUT="$tmp/other" must_fail bash publish.sh
+[[ ! -s "$tmp/other" ]]
+echo "ok  neither metadata repair nor a different rebuild can authorize the old archive"
+
+# An exact retry of the original tested artifact is still eligible.
+cp "$files/$other_archive"{,.sha256,.manifest.json} dist/
+NODE_VERSION="$other" GITHUB_OUTPUT="$tmp/other" bash publish.sh
+[[ "$(cat "$tmp/other")" == "sha256=$other_hash" ]]
+for suffix in asc pub.asc asc.sigstore.json; do
+  printf 'existing signing asset\n' > "dist/$other_archive.$suffix"
+  "$GH_BIN" release upload "node-$other" "dist/$other_archive.$suffix"
+done
+: > "$tmp/other"
+NODE_VERSION="$other" REPAIR=true GITHUB_OUTPUT="$tmp/other" bash publish.sh
+[[ ! -s "$tmp/other" ]]
+echo "ok  identical tested bytes can resume signing while completed repairs never request a signature"

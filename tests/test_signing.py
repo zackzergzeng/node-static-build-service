@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,7 +15,8 @@ from unittest.mock import patch
 script = Path(__file__).resolve().parents[1] / ".github/scripts/sign-node.py"
 spec = importlib.util.spec_from_file_location("sign_node", script)
 signing = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(signing)
+with patch.object(sys, "path", [str(script.parent), *sys.path]):
+    spec.loader.exec_module(signing)
 
 REPO = "example/node-static-build-service"
 VERSION = "v24.24.0"
@@ -94,10 +96,19 @@ class SigningTests(unittest.TestCase):
         self.assertFalse(self.uploads)
 
     def test_reject_incomplete_manifest(self):
-        self.files[self.release.inputs[2].name] = b'{"distribution":"full"}'
-        with self.assertRaisesRegex(ValueError, "manifest"):
-            self.release.prepare()
-        self.assertFalse(self.release.signature.exists())
+        name = self.release.inputs[2].name
+        good = json.loads(self.files[name])
+        for field, bad in (("licenses", None), ("npm", 1), ("npx", False), ("sha256", self.hash.upper())):
+            with self.subTest(field=field):
+                data = good.copy()
+                if bad is None:
+                    del data[field]
+                else:
+                    data[field] = bad
+                self.files[name] = json.dumps(data).encode()
+                with self.assertRaisesRegex(ValueError, "manifest"):
+                    self.release.prepare()
+                self.assertFalse(self.release.signature.exists())
 
     def test_reject_changed_bytes_before_upload(self):
         self.attest()

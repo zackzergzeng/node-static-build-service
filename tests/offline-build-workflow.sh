@@ -85,42 +85,8 @@ write_release() {
   printf '%s\n' "$body" > "${dir}/node-${version}.json"
 }
 
-write_package_tree() {
-  local root="$1" payload="$2"
-  mkdir -p "${root}/bin" "${root}/lib/node_modules/npm/bin"
-  printf '#!/usr/bin/env node\n' > "${root}/lib/node_modules/npm/bin/npm-cli.js"
-  printf '#!/usr/bin/env node\n' > "${root}/lib/node_modules/npm/bin/npx-cli.js"
-  printf '{}\n' > "${root}/lib/node_modules/npm/package.json"
-  printf 'npm license\n' > "${root}/lib/node_modules/npm/LICENSE"
-  printf 'node license\n' > "${root}/LICENSE"
-  printf 'npm license\n' > "${root}/LICENSE.npm"
-  printf '%s\n' "${payload}" > "${root}/NOTICE"
-  printf 'node\n' > "${root}/bin/node"
-  chmod 755 "${root}/bin/node" "${root}/lib/node_modules/npm/bin/"*-cli.js
-  ln -s ../lib/node_modules/npm/bin/npm-cli.js "${root}/bin/npm"
-  ln -s ../lib/node_modules/npm/bin/npx-cli.js "${root}/bin/npx"
-}
-
-pack_asset() {
-  local dir="$1" version="$2" payload="$3"
-  local name="node-${version}-linux-x64"
-  local tree="${dir}/tree-${version}"
-  rm -rf "${tree}"
-  # Exercise recovery for the original full archives, before the two docs.
-  write_package_tree "${tree}/${name}" "$payload"
-  tar -C "${tree}" -cJf "${dir}/${name}.tar.xz" "${name}"
-  (
-    cd "${dir}"
-    sha256sum "${name}.tar.xz" > "${name}.tar.xz.sha256"
-  )
-  jq -n \
-    --arg archive "${name}.tar.xz" \
-    --arg sha "$(awk 'NR==1 { print $1 }' "${dir}/${name}.tar.xz.sha256")" \
-    '{distribution:"full", archive:$archive, sha256:$sha, npm:true, npx:true,
-      licenses:["LICENSE","LICENSE.npm","NOTICE"]}' \
-    > "${dir}/${name}.tar.xz.manifest.json"
-  rm -rf "${tree}"
-}
+# shellcheck source=tests/package-fixture.sh
+source "$root/tests/package-fixture.sh"
 
 attest_full() {
   local rel="$1" version="$2" sum="$3"
@@ -407,7 +373,7 @@ test_publish_uploads_only_missing_sha() {
   finish_case
 }
 
-test_publish_includes_existing_signature() {
+test_publish_refuses_existing_signature() {
   begin_case
   local rel="${case_dir}/rel" assets="${case_dir}/assets" err="${case_dir}/err"
   mkdir -p "$rel" "$assets"
@@ -415,11 +381,10 @@ test_publish_includes_existing_signature() {
   pack_asset "$assets" v24.11.1 "static-node"
   printf '%s\n' "signature" > "${assets}/node-v24.11.1-linux-x64.tar.xz.asc"
   export RELEASE_FIXTURE_DIR="$rel"
-  bash "$script" publish \
-    --repo example/node-static-build-service \
-    --version v24.11.1 \
-    --assets-dir "$assets" >"${case_dir}/out" 2>"$err"
-  grep -qF "node-v24.11.1-linux-x64.tar.xz.asc" "$GH_LOG"
+  if bash "$script" publish --repo example/node-static-build-service \
+    --version v24.11.1 --assets-dir "$assets" >"${case_dir}/out" 2>"$err"; then return 1; fi
+  grep -qF "refusing a supplied signature" "$err"
+  [[ ! -s "$GH_LOG" ]]
   no_network
   finish_case
 }
@@ -572,7 +537,7 @@ if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
 resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
 if "'v26.13.1'" not in resolve["env"]["NODE_VERSION"]:
     raise SystemExit("PR regression build must use the original failing Node version")
-if list(jobs) != ["plan", "compile", "release", "sign"]:
+if list(jobs) != ["plan", "compile", "release"]:
     raise SystemExit(f"jobs are {list(jobs)}")
 
 def run_text(job):
@@ -582,20 +547,36 @@ def run_text(job):
             parts.append(step["run"])
     return "\n".join(parts)
 
-writers = [name for name, job in jobs.items() if job["permissions"].get("contents") == "write"]
-if writers != ["release", "sign"]:
-    raise SystemExit(f"contents write jobs: {writers}")
-if jobs["release"]["permissions"] != {"contents": "write"}:
-    raise SystemExit("publication must not be able to issue attestations")
-sign = jobs["sign"]
+release = jobs["release"]
 sign_permissions = {"contents": "write", "id-token": "write", "attestations": "write"}
-if (sign["permissions"] != sign_permissions or sign["needs"] != "release" or
+if (release["uses"] != "./.github/workflows/publish-node.yml" or "secrets" in release or
+        release["permissions"] != sign_permissions or
+        str(release["strategy"]["fail-fast"]).lower() != "false" or
+        "needs.plan.outputs.releases" not in release["strategy"]["matrix"]["include"] or
+        release["with"] != {"version": "${{ matrix.version }}", "repair": "${{ matrix.repair }}"}):
+    raise SystemExit("each planned version needs an independent release")
+publish_text = Path(workflow).with_name("publish-node.yml").read_text()
+publish_doc = yaml.load(publish_text, Loader=Loader)
+publish = publish_doc["jobs"]["publish"]
+sign = publish_doc["jobs"]["sign"]
+if (set(publish_doc["on"]) != {"workflow_call"} or publish_doc["permissions"] != {} or
+        set(publish_doc["jobs"]) != {"publish", "sign"} or "secrets." in publish_text or
+        publish["permissions"] != {"contents": "write"} or
+        "github.event.repository.private == false" not in publish["if"] or
+        "github.event_name != 'pull_request'" not in publish["if"] or
+        "!github.event.inputs.node_version" not in publish["if"] or
+        "build-node.yml@refs/heads/main" not in publish["if"]):
+    raise SystemExit("publisher must be isolated, gated, and unable to issue attestations")
+download = next(step for step in publish["steps"] if step.get("uses","").startswith("actions/download-artifact@"))
+if (download["with"].get("name") != "node-${{ inputs.version }}-linux-x64" or
+        "!inputs.repair" not in download["if"]):
+    raise SystemExit("a publisher must download only its own tested artifact")
+if (sign["permissions"] != sign_permissions or sign["needs"] != "publish" or
         sign["uses"] != "./.github/workflows/sign-node.yml" or "secrets" in sign or
-        "needs.release.result == 'success'" not in sign["if"] or
-        "!inputs.node_version" not in sign["if"] or
-        "github.event_name != 'pull_request'" not in sign["if"] or
-        "needs.release.outputs.archives" not in sign["strategy"]["matrix"]["include"]):
-    raise SystemExit("signing must follow successful default-branch publication")
+        "needs.publish.result == 'success'" not in sign["if"] or
+        "needs.publish.outputs.sha256 != ''" not in sign["if"] or
+        sign["with"] != {"version": "${{ inputs.version }}", "sha256": "${{ needs.publish.outputs.sha256 }}"}):
+    raise SystemExit("signing must follow its own successful publish with a tested digest")
 sign_text = Path(workflow).with_name("sign-node.yml").read_text()
 sign_doc = yaml.load(sign_text, Loader=Loader)
 sign_job = sign_doc["jobs"]["sign"]
@@ -624,7 +605,7 @@ if "github.ref == format('refs/heads/{0}', github.event.repository.default_branc
 if "!inputs.node_version" not in jobs["release"]["if"]:
     raise SystemExit("pinned regression builds may publish")
 
-for job in [*jobs.values(), sign_job]:
+for job in [*jobs.values(), publish, sign, sign_job]:
     for step in job.get("steps", []):
         if step.get("uses", "").startswith("actions/checkout"):
             if str(step["with"]["persist-credentials"]).lower() != "false":
@@ -656,7 +637,7 @@ def step_env(job, step_name):
 
 token_expr = "${{ github.token }}"
 plan_env = step_env(jobs["plan"], "Resolve missing public releases")
-release_env = step_env(jobs["release"], "Publish missing assets")
+release_env = step_env(publish, "Publish missing assets")
 if plan_env.get("GITHUB_TOKEN") != token_expr:
     raise SystemExit("plan step does not pass github.token")
 if release_env.get("GITHUB_TOKEN") != token_expr:
@@ -668,7 +649,7 @@ for step in jobs["compile"]["steps"]:
 plan_run = run_text(jobs["plan"])
 if "docker run" in plan_run or "release upload" in plan_run:
     raise SystemExit("plan job builds or publishes")
-release_run = run_text(jobs["release"])
+release_run = run_text(publish)
 if "docker" in release_run:
     raise SystemExit("release job starts docker")
 if "fromJson(needs.plan.outputs.versions)" not in text:
@@ -710,7 +691,7 @@ test_configure_args_follow_upstream_help() {
   local out="${case_dir}/out" err="${case_dir}/err" status=0
   local build="${root}/check-and-build.sh"
   local old_help new_help
-  old_help=$'  --without-npm    do not install npm\n  --without-corepack    do not install the bundled Corepack\n'
+  old_help=$'  --enable-static    build as static library\n  --without-npm    do not install npm\n  --without-corepack    do not install the bundled Corepack\n'
   new_help=$'  --without-npm    do not install npm\n  --with-corepack    do install the bundled Corepack\n'
   printf '%s' "$old_help" | WITHOUT_NPM=0 WITHOUT_COREPACK=0 bash "$build" --select-configure-args >"$out"
   [[ "$(cat "$out")" == $'--enable-static\n--fully-static' ]]
@@ -718,6 +699,8 @@ test_configure_args_follow_upstream_help() {
   [[ "$(cat "$out")" == $'--enable-static\n--fully-static\n--without-corepack' ]]
   printf '%s' "$old_help" | WITHOUT_NPM=1 bash "$build" --select-configure-args >"$out"
   [[ "$(cat "$out")" == $'--enable-static\n--fully-static\n--without-npm' ]]
+  printf '%s' "$new_help" | WITHOUT_COREPACK=0 WITHOUT_NPM=0 bash "$build" --select-configure-args >"$out"
+  [[ "$(cat "$out")" == '--fully-static' ]]
   printf '%s' "$new_help" | WITHOUT_COREPACK=1 bash "$build" --select-configure-args >"$out" 2>"$err" || status=$?
   [[ "$status" -ne 0 ]]
   grep -qF "WITHOUT_COREPACK=1 is not supported" "$err"
@@ -788,7 +771,7 @@ ok "a missing release is created without an overwrite flag" test_publish_creates
 ok "assets that already exist are not uploaded again" test_publish_skips_existing_assets
 ok "an existing tar without a manifest is not given one" test_publish_partial_upload_and_missing_sha
 ok "an existing tar is not attested by a later checksum upload" test_publish_uploads_only_missing_sha
-ok "an already produced signature is uploaded" test_publish_includes_existing_signature
+ok "hosted publishing rejects an untrusted local signature" test_publish_refuses_existing_signature
 ok "a checksum mismatch stops before GitHub is called" test_publish_checksum_mismatch_before_github
 ok "a missing local tarball does not create a release" test_publish_missing_tarball_does_not_create
 ok "publish refuses a private repository" test_publish_private_refuses
