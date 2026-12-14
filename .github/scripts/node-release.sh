@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Decide which pinned Node.js versions a public repository still needs, and
-# publish linux-x64 artifacts onto node-vX.Y.Z releases.
+# publish linux-x64 and linux-arm64 artifacts onto node-vX.Y.Z releases.
 #
 # This file does not compile Node.js. Compilation stays in check-and-build.sh.
 # Version selection matches find_latest there: the first index.json entry for
@@ -41,15 +41,16 @@ usage() {
   cat <<'USAGE'
 Usage:
   node-release.sh plan --repo owner/name --majors 22,24,26 [--index FILE] [--build-only]
-                       [--repair-list FILE]
+                       [--arch x64|arm64|all] [--repair-list FILE]
   node-release.sh publish --repo owner/name --version vX.Y.Z --assets-dir DIR
-                          [--self-hosted --arch x64|arm64 --notes-file FILE]
+                          [--arch x64|arm64] [--self-hosted --notes-file FILE]
                           [--signing-output FILE]
 
-plan prints versions whose canonical node-<version>-linux-x64.tar.xz is
+plan prints versions whose node-<version>-linux-<arch>.tar.xz (default x64) is
 missing or needs its metadata completed. An unverified existing archive is
 never overwritten. --build-only resolves versions without checking releases.
 --repair-list separates metadata-only repairs from versions requiring a build.
+With --arch all both lists contain one "version arch" pair per line.
 publish uploads that archive, its .sha256 and its .manifest.json.
 Only a self-hosted publish with SIGN_KEY_ID can supply an .asc.
 --signing-output emits the tested SHA-256 only for identical published bytes.
@@ -266,7 +267,7 @@ canonical_release_state() {
     return 0
   fi
   if ! signing_assets_present; then
-    echo "::warning::${tag} has missing signing assets. Retry the signing job or use the original smoke-tested SHA-256 for manual signing." >&2
+    echo "::warning::${tag} has missing signing assets. Retry the $arch signing job or use the original smoke-tested SHA-256 for manual signing." >&2
   fi
   echo "present: ${version} already has verified full ${canon_tar}" >&2
   return 1
@@ -329,8 +330,8 @@ Before extracting, [verify the signature and GitHub attestation](https://github.
 or follow the [中文验签说明](https://github.com/${repo_name}/blob/main/README.zh-CN.md#校验下载).
 Wait for the .asc, .pub.asc and .asc.sigstore.json files to appear.
 
-OpenSSL is the copy bundled with this Node.js release. This workflow
-publishes the canonical linux-x64 asset. The source version was pinned from
+OpenSSL is the copy bundled with this Node.js release. Select linux-x64
+or linux-arm64 for your machine. The source version was pinned from
 https://nodejs.org/dist/index.json.
 NOTES
 }
@@ -386,12 +387,14 @@ cmd_plan() {
   local majors="22,24,26"
   local index_file="" build_only=0 repair_list=""
   local version="" major="" m="" index_path=""
-  local -a major_list=() selected=()
+  local targets=x64 item
+  local -a major_list=() selected=() arches=()
   local seen=" "
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --build-only) build_only=1; shift ;;
+      --arch) targets="${2:?}"; shift 2 ;;
       --repair-list) repair_list="${2:?}"; shift 2 ;;
       --majors)
         majors="${2:?}"
@@ -414,6 +417,11 @@ cmd_plan() {
   done
 
   require_public skip
+  case "$targets" in
+    x64|arm64) arches=("$targets") ;;
+    all) arches=(x64 arm64) ;;
+    *) die "unexpected architecture: $targets" ;;
+  esac
   [[ -n "$repo" ]] || die "--repo is required"
   validate_repo
   if [[ -n "${RELEASE_FIXTURE_DIR:-}" && -z "$index_file" ]]; then
@@ -460,28 +468,26 @@ cmd_plan() {
     [[ "$version" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] || die "index returned unexpected version '${version}' for major ${major}"
     [[ "$version" == "v${major}."* ]] || die "index returned ${version} for major ${major}"
 
-    if [[ "$build_only" == 1 ]]; then
-      selected+=("$version")
-      continue
+    if [[ "$build_only" != 1 ]]; then
+      tag="node-${version}"
+      load_release "$tag"
     fi
-    tag="node-${version}"
-    load_release "$tag"
-    case "$rel_status" in
-      404)
-        echo "build: ${version} missing node-${version}-linux-x64.tar.xz (release not found)" >&2
-        selected+=("$version")
-        ;;
-      200)
-        if canonical_release_state "${version}"; then
-          if [[ -n "$repair_list" ]] && asset_present "$canon_tar"; then
-            printf '%s\n' "$version" >> "$repair_list"
-          else
-            selected+=("$version")
-          fi
+    for arch in "${arches[@]}"; do
+      item="$version"
+      if [[ "$targets" == all ]]; then item+=" $arch"; fi
+      if [[ "$build_only" == 1 ]]; then
+        selected+=("$item")
+      elif [[ "$rel_status" == 404 ]]; then
+        echo "build: ${version} missing node-${version}-linux-${arch}.tar.xz (release not found)" >&2
+        selected+=("$item")
+      elif canonical_release_state "$version"; then
+        if [[ -n "$repair_list" ]] && asset_present "$canon_tar"; then
+          printf '%s\n' "$item" >> "$repair_list"
+        else
+          selected+=("$item")
         fi
-        ;;
-      *) die "internal: unclassified status ${rel_status} for ${tag}" ;;
-    esac
+      fi
+    done
   done
 
   if [[ ${#selected[@]} -gt 0 ]]; then
@@ -507,7 +513,7 @@ cmd_publish() {
   done
   if [[ "$self_hosted" == 0 ]]; then
     require_public deny
-    [[ "$arch" == x64 && "$version" =~ ^v(22|24|26)\. ]] || die "unexpected hosted version or architecture: ${version} ${arch}"
+    [[ "$version" =~ ^v(22|24|26)\. ]] || die "unexpected hosted version: ${version}"
   elif [[ -n "$signing_output" ]]; then
     die "--signing-output is reserved for hosted releases"
   fi

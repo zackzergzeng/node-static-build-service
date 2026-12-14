@@ -34,9 +34,9 @@ class SigningTests(unittest.TestCase):
         self.package(b"approved smoke-tested archive")
         self.release = signing.Release(REPO, VERSION, self.hash)
 
-    def package(self, data):
+    def package(self, data, arch="x64"):
         self.hash = hashlib.sha256(data).hexdigest()
-        name = f"node-{VERSION}-linux-x64.tar.xz"
+        name = f"node-{VERSION}-linux-{arch}.tar.xz"
         self.files[name] = data
         self.files[name + ".sha256"] = f"{self.hash}  {name}\n".encode()
         self.files[name + ".manifest.json"] = json.dumps({
@@ -84,10 +84,25 @@ class SigningTests(unittest.TestCase):
         Path("bundle").write_bytes(b"verified test bundle")
 
     def test_reject_bad_input(self):
+        with self.assertRaisesRegex(ValueError, "architecture"):
+            signing.Release(REPO, VERSION, self.hash, "armv7")
         for version, digest in [("v23.4.5", self.hash), ("v24.1.2\nx", self.hash),
                                 (VERSION, "X" * 64), ("../v26.1.0", self.hash)]:
             with self.assertRaises(ValueError):
                 signing.Release(REPO, version, digest)
+
+    def test_arm64_signature_is_bound_to_its_own_archive(self):
+        original = self.files.copy()
+        x64_hash = self.hash
+        self.package(b"arm64 smoke-tested archive", "arm64")
+        with self.assertRaisesRegex(ValueError, "approved archive"):
+            signing.Release(REPO, VERSION, x64_hash, "arm64").prepare()
+        self.release = signing.Release(REPO, VERSION, self.hash, "arm64")
+        self.attest()
+        self.release.publish("bundle")
+        self.assertCountEqual(self.uploads, [path.name for path in self.release.outputs])
+        self.assertTrue(all("-linux-arm64." in name for name in self.uploads))
+        self.assertEqual(original, {name: self.files[name] for name in original})
 
     def test_reject_other_bytes_even_with_matching_sidecars(self):
         self.package(b"replacement")

@@ -3,6 +3,9 @@ name: Publish one static Node.js version
 on:
   workflow_call:
     inputs:
+      arch:
+        required: true
+        type: string
       version:
         required: true
         type: string
@@ -14,6 +17,10 @@ permissions: {}
 
 jobs:
   publish:
+    # The two architectures share a release tag. Serialize its creation.
+    concurrency:
+      group: publish-node-${{ github.repository }}-${{ inputs.version }}
+      cancel-in-progress: false
     if: >-
       github.event.repository.private == false &&
       github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
@@ -34,7 +41,7 @@ jobs:
         if: ${{ !inputs.repair }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: node-${{ inputs.version }}-linux-x64
+          name: node-${{ inputs.version }}-linux-${{ inputs.arch }}
           path: dist
 
       - name: Publish missing assets
@@ -44,21 +51,56 @@ jobs:
           REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
           GITHUB_TOKEN: ${{ github.token }}
           NODE_VERSION: ${{ inputs.version }}
+          TARGET_ARCH: ${{ inputs.arch }}
           REPAIR: ${{ inputs.repair }}
         run: |
           set -euo pipefail
           [[ "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TARGET_ARCH" == x64 || "$TARGET_ARCH" == arm64 ]]
           if [[ "$REPAIR" == true ]]; then
             # No local tar, so only verified remote metadata can be repaired.
             dir="$(mktemp -d)"
           else
             dir=dist
-            tar="$dir/node-$NODE_VERSION-linux-x64.tar.xz"
+            tar="$dir/node-$NODE_VERSION-linux-$TARGET_ARCH.tar.xz"
             [[ -s "$tar" && -s "$tar.sha256" && -s "$tar.manifest.json" ]]
           fi
           bash .github/scripts/node-release.sh publish \
-            --version "$NODE_VERSION" --repo "$GITHUB_REPOSITORY" \
+            --version "$NODE_VERSION" --arch "$TARGET_ARCH" --repo "$GITHUB_REPOSITORY" \
             --assets-dir "$dir" --signing-output "$GITHUB_OUTPUT"
+
+  provenance:
+    needs: publish
+    if: needs.publish.result == 'success' && needs.publish.outputs.sha256 != '' && !inputs.repair
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    env:
+      ARCHIVE: node-${{ inputs.version }}-linux-${{ inputs.arch }}.tar.xz
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: node-${{ inputs.version }}-linux-${{ inputs.arch }}
+      - name: Match the smoke-tested and published bytes
+        env:
+          EXPECTED: ${{ needs.publish.outputs.sha256 }}
+        run: echo "$EXPECTED  $ARCHIVE" | sha256sum -c -
+      - name: Attest the archive built in this run
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.ARCHIVE }}
+      - name: Verify archive provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          gh attestation verify "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --bundle "$BUNDLE_PATH" \
+            --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/publish-node.yml@refs/heads/main" \
+            --source-ref refs/heads/main --deny-self-hosted-runners
 
   sign:
     needs: publish
@@ -70,4 +112,5 @@ jobs:
     uses: ./.github/workflows/sign-node.yml
     with:
       version: ${{ inputs.version }}
+      arch: ${{ inputs.arch }}
       sha256: ${{ needs.publish.outputs.sha256 }}

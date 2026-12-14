@@ -554,14 +554,16 @@ if (release["uses"] != "./.github/workflows/publish-node.yml" or "secrets" in re
         release["permissions"] != sign_permissions or
         str(release["strategy"]["fail-fast"]).lower() != "false" or
         "needs.plan.outputs.releases" not in release["strategy"]["matrix"]["include"] or
-        release["with"] != {"version": "${{ matrix.version }}", "repair": "${{ matrix.repair }}"}):
+        release["with"] != {"version": "${{ matrix.version }}", "arch": "${{ matrix.arch }}",
+                            "repair": "${{ matrix.repair }}"}):
     raise SystemExit("each planned version needs an independent release")
 publish_text = Path(workflow).with_name("publish-node.yml").read_text()
 publish_doc = yaml.load(publish_text, Loader=Loader)
 publish = publish_doc["jobs"]["publish"]
 sign = publish_doc["jobs"]["sign"]
+provenance = publish_doc["jobs"]["provenance"]
 if (set(publish_doc["on"]) != {"workflow_call"} or publish_doc["permissions"] != {} or
-        set(publish_doc["jobs"]) != {"publish", "sign"} or "secrets." in publish_text or
+        set(publish_doc["jobs"]) != {"publish", "sign", "provenance"} or "secrets." in publish_text or
         publish["permissions"] != {"contents": "write"} or
         "github.event.repository.private == false" not in publish["if"] or
         "github.event_name != 'pull_request'" not in publish["if"] or
@@ -569,15 +571,24 @@ if (set(publish_doc["on"]) != {"workflow_call"} or publish_doc["permissions"] !=
         "build-node.yml@refs/heads/main" not in publish["if"]):
     raise SystemExit("publisher must be isolated, gated, and unable to issue attestations")
 download = next(step for step in publish["steps"] if step.get("uses","").startswith("actions/download-artifact@"))
-if (download["with"].get("name") != "node-${{ inputs.version }}-linux-x64" or
+if (download["with"].get("name") != "node-${{ inputs.version }}-linux-${{ inputs.arch }}" or
+        "inputs.version" not in publish["concurrency"]["group"] or
+        "inputs.arch" in publish["concurrency"]["group"] or
         "!inputs.repair" not in download["if"]):
     raise SystemExit("a publisher must download only its own tested artifact")
 if (sign["permissions"] != sign_permissions or sign["needs"] != "publish" or
         sign["uses"] != "./.github/workflows/sign-node.yml" or "secrets" in sign or
         "needs.publish.result == 'success'" not in sign["if"] or
         "needs.publish.outputs.sha256 != ''" not in sign["if"] or
-        sign["with"] != {"version": "${{ inputs.version }}", "sha256": "${{ needs.publish.outputs.sha256 }}"}):
+        sign["with"] != {"version": "${{ inputs.version }}", "arch": "${{ inputs.arch }}",
+                         "sha256": "${{ needs.publish.outputs.sha256 }}"}):
     raise SystemExit("signing must follow its own successful publish with a tested digest")
+if (provenance["permissions"] != {**sign_permissions, "contents": "read"} or
+        provenance["needs"] != "publish" or "!inputs.repair" not in provenance["if"] or
+        "needs.publish.outputs.sha256 != ''" not in provenance["if"] or
+        provenance["env"]["ARCHIVE"] != download["with"]["name"] + ".tar.xz" or
+        "gh attestation verify" not in run_text(provenance)):
+    raise SystemExit("only packages tested and published in this run can receive provenance")
 sign_text = Path(workflow).with_name("sign-node.yml").read_text()
 sign_doc = yaml.load(sign_text, Loader=Loader)
 sign_job = sign_doc["jobs"]["sign"]
@@ -609,7 +620,7 @@ if "!inputs.node_version" not in jobs["release"]["if"]:
 ci = yaml.load(Path(workflow).with_name("ci.yml").read_text(), Loader=Loader)
 if ci["permissions"] != {"contents": "read"}:
     raise SystemExit("CI needs only read access")
-for job in [*jobs.values(), publish, sign, sign_job, *ci["jobs"].values()]:
+for job in [*jobs.values(), publish, sign, sign_job, provenance, *ci["jobs"].values()]:
     for step in job.get("steps", []):
         if "uses" in step and not re.fullmatch(r".+@[0-9a-f]{40}", step["uses"]):
             raise SystemExit(f"unversioned action: {step['uses']}")
@@ -662,7 +673,11 @@ if "fromJson(needs.plan.outputs.versions)" not in text:
     raise SystemExit("compile does not pin the planned versions")
 if "WITHOUT_NPM=0" not in docker_block or "WITHOUT_COREPACK=0" not in docker_block:
     raise SystemExit("workflow does not pin the canonical full build")
-if "node-${NODE_VERSION}-linux-x64.tar.xz" not in compile_run:
+if ("--arch all" not in plan_run or "ubuntu-24.04-arm" not in jobs["compile"]["runs-on"] or
+        "arm64:aarch64" not in compile_run or "process.arch" not in compile_run or
+        sign_job["env"]["NODE_ARCH"] != "${{ inputs.arch }}"):
+    raise SystemExit("both architectures need native builds, runtime checks and signing")
+if "node-${NODE_VERSION}-linux-${TARGET_ARCH}.tar.xz" not in compile_run:
     raise SystemExit("compile does not use the canonical archive name")
 if "linux-x64-full" in text or "linux-x64-local" in text:
     raise SystemExit("workflow offers a non-canonical asset name")

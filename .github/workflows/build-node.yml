@@ -105,21 +105,21 @@ jobs:
               echo "node_version must be a stable vX.Y.Z in the selected major." >&2
               exit 1
             fi
-            echo "$NODE_VERSION" > "$list"
+            printf '%s %s\n' "$NODE_VERSION" x64 "$NODE_VERSION" arm64 > "$list"
           else
-            args=(--majors "$majors" --repo "$GITHUB_REPOSITORY" --repair-list "$repairs")
+            args=(--majors "$majors" --repo "$GITHUB_REPOSITORY" --arch all --repair-list "$repairs")
             if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
               args+=(--build-only)
             fi
             bash .github/scripts/node-release.sh plan "${args[@]}" > "$list"
           fi
           releases="$(jq -Rsc --rawfile repairs "$repairs" '
-            def versions: split("\n")[] | select(length > 0);
-            [(versions | {version:., repair:false}), ($repairs | versions | {version:., repair:true})]
+            def targets: split("\n")[] | select(length > 0) | split(" ") | {version:.[0], arch:.[1]};
+            [(targets | . + {repair:false}), ($repairs | targets | . + {repair:true})]
           ' "$list")"
-          json="$(jq -c '[.[] | select(.repair == false) | .version]' <<< "$releases")"
+          json="$(jq -c '[.[] | select(.repair == false) | {version, arch}]' <<< "$releases")"
           echo "Planned releases: $releases"
-          if [[ "$releases" == '[]' ]]; then echo "No missing linux-x64 assets to build."; fi
+          if [[ "$releases" == '[]' ]]; then echo "No missing x64 or arm64 packages to build."; fi
           {
             echo "has_work=$(jq 'length > 0' <<< "$json")"
             echo "versions=$json"
@@ -127,20 +127,22 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   compile:
-    name: Compile ${{ matrix.version }}
+    name: Compile ${{ matrix.version }} (${{ matrix.arch }})
     needs: plan
     if: >-
       needs.plan.result == 'success' &&
       needs.plan.outputs.has_work == 'true' &&
       github.event.repository.private == false
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 300
+    env:
+      TARGET_ARCH: ${{ matrix.arch }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJson(needs.plan.outputs.versions) }}
+        include: ${{ fromJson(needs.plan.outputs.versions) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -168,10 +170,10 @@ jobs:
             echo "refusing to compile: repository.private is not false" >&2
             exit 1
           fi
-          if [[ "$(uname -m)" != "x86_64" ]]; then
-            echo "refusing to compile: this workflow builds linux-x64 and the runner is $(uname -m)" >&2
-            exit 1
-          fi
+          case "$TARGET_ARCH:$(uname -m)" in
+            x64:x86_64|arm64:aarch64) echo "Native $TARGET_ARCH runner: $(uname -m)" ;;
+            *) echo "Cannot build $TARGET_ARCH natively on $(uname -m)" >&2; exit 1 ;;
+          esac
           if [[ ! "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]]; then
             echo "refusing unexpected NODE_VERSION" >&2
             exit 1
@@ -189,7 +191,7 @@ jobs:
             -v "${data}:/data" \
             node-static-build-service \
             check-and-build.sh
-          tar_path="${data}/output/node-${NODE_VERSION}-linux-x64.tar.xz"
+          tar_path="${data}/output/node-${NODE_VERSION}-linux-${TARGET_ARCH}.tar.xz"
           sha_path="${tar_path}.sha256"
           manifest_path="${tar_path}.manifest.json"
           if [[ ! -s "$tar_path" || ! -s "$sha_path" || ! -s "$manifest_path" ]]; then
@@ -209,7 +211,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$STAGE"
-          package="node-${NODE_VERSION}-linux-x64"
+          package="node-${NODE_VERSION}-linux-${TARGET_ARCH}"
           sha256sum -c "${package}.tar.xz.sha256"
           smoke="$(mktemp -d)"
           tar -xJf "${package}.tar.xz" -C "$smoke"
@@ -217,6 +219,7 @@ jobs:
           DATA_DIR="$smoke/data" bash "$GITHUB_WORKSPACE/check-and-build.sh" --check-package-layout "$root"
           export PATH="$root/bin:/usr/bin:/bin"
           [[ "$(node --version)" == "$NODE_VERSION" ]]
+          [[ "$(node -p 'process.platform + "-" + process.arch')" == "linux-$TARGET_ARCH" ]]
           expected_npm="$(jq -er .version "$root/lib/node_modules/npm/package.json")"
           [[ "$(npm --version)" == "$expected_npm" ]]
           [[ "$(npx --version)" == "$expected_npm" ]]
@@ -234,7 +237,7 @@ jobs:
       - name: Upload package artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: node-${{ matrix.version }}-linux-x64
+          name: node-${{ matrix.version }}-linux-${{ matrix.arch }}
           path: ${{ steps.built.outputs.stage }}
           compression-level: 0 # The package is already xz-compressed.
           retention-days: 1
@@ -244,13 +247,13 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: compile-log-${{ matrix.version }}
+          name: compile-log-${{ matrix.version }}-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/node-data/logs
           retention-days: 1
           if-no-files-found: ignore
 
   release:
-    name: Release ${{ matrix.version }}
+    name: Release ${{ matrix.version }} (${{ matrix.arch }})
     needs: [plan, compile]
     if: >-
       !cancelled() &&
@@ -265,7 +268,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.releases || '[]') }}
-    # The called workflow narrows permissions separately for publish and sign.
+    # The called workflow narrows permissions for publish, provenance and sign.
     permissions:
       contents: write
       attestations: write
@@ -273,4 +276,5 @@ jobs:
     uses: ./.github/workflows/publish-node.yml
     with:
       version: ${{ matrix.version }}
+      arch: ${{ matrix.arch }}
       repair: ${{ matrix.repair }}

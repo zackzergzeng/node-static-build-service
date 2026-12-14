@@ -1,9 +1,12 @@
 name: Sign static Node.js
-run-name: Sign Linux x64 ${{ inputs.version }}
+run-name: Sign Linux ${{ inputs.arch }} ${{ inputs.version }}
 
 on:
   workflow_call:
     inputs:
+      arch:
+        required: true
+        type: string
       version:
         required: true
         type: string
@@ -12,6 +15,12 @@ on:
         type: string
   workflow_dispatch:
     inputs:
+      arch:
+        description: Architecture of the approved archive
+        required: true
+        type: choice
+        options: [x64, arm64]
+        default: x64
       version:
         description: Published Node version (vX.Y.Z)
         required: true
@@ -24,7 +33,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: sign-node-${{ github.repository }}-${{ inputs.version }}
+  group: sign-node-${{ github.repository }}-${{ inputs.version }}-${{ inputs.arch }}
   cancel-in-progress: false
 
 jobs:
@@ -44,6 +53,7 @@ jobs:
       id-token: write
     env:
       NODE_VERSION: ${{ inputs.version }}
+      NODE_ARCH: ${{ inputs.arch }}
       ARCHIVE_SHA256: ${{ inputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

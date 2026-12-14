@@ -67,12 +67,13 @@ def verify_identity(repo, signature, bundle):
 
 
 class Release:
-    def __init__(self, repo, version, expected):
+    def __init__(self, repo, version, expected, arch="x64"):
+        require(arch in ("x64", "arm64"), "invalid architecture")
         require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "invalid repository")
         require(re.fullmatch(r"v(22|24|26)\.[0-9]+\.[0-9]+", version), "invalid Node version")
         require(re.fullmatch(r"[0-9a-f]{64}", expected), "expected a lowercase SHA-256")
         self.repo, self.tag, self.expected = repo, f"node-{version}", expected
-        self.archive = Path(f"{self.tag}-linux-x64.tar.xz")
+        self.archive = Path(f"{self.tag}-linux-{arch}.tar.xz")
         self.inputs = [self.archive, Path(f"{self.archive}.sha256"), Path(f"{self.archive}.manifest.json")]
         self.signature = Path(f"{self.archive}.asc")
         self.bundle = Path(f"{self.signature}.sigstore.json")
@@ -147,7 +148,7 @@ class Release:
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "verify":
         archive = Path(sys.argv[2]).absolute()
-        require(re.fullmatch(r"node-v(22|24|26)\.[0-9]+\.[0-9]+-linux-x64\.tar\.xz", archive.name),
+        require(re.fullmatch(r"node-v(22|24|26)\.[0-9]+\.[0-9]+-linux-(?:x64|arm64)\.tar\.xz", archive.name),
                 "expected the original archive name")
         signature = Path(f"{archive}.asc")
         verify_identity("zackzergzeng/node-static-build-service", signature, Path(f"{signature}.sigstore.json"))
@@ -158,7 +159,7 @@ def main():
         return
     require(sys.argv[1:] in (["prepare"], ["publish"]), "expected prepare, publish or verify ARCHIVE")
     release = Release(os.environ["GITHUB_REPOSITORY"], os.environ["NODE_VERSION"],
-                      os.environ["ARCHIVE_SHA256"])
+                      os.environ["ARCHIVE_SHA256"], os.environ.get("NODE_ARCH", "x64"))
     if sys.argv[1:] == ["prepare"]:
         release.prepare()
     else:

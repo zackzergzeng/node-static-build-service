@@ -58,7 +58,7 @@ source "$root/tests/package-fixture.sh"
 bundle() { pack_asset "$local_dir" "$version" "$1"; }
 
 publish() {
-  bash "$script" publish --repo example/builds --version "$version" --assets-dir "$local_dir"
+  bash "$script" publish --repo example/builds --version "$version" --assets-dir "$local_dir" "$@"
 }
 
 plan() {
@@ -133,6 +133,24 @@ unset FAIL_UPLOAD
 [[ "$(publish)" == present ]]
 echo "ok  retry after checksum upload is idempotent"
 
+must_fail plan --arch armv7
+must_fail publish --arch all
+[[ "$(plan --arch all --build-only)" == "$version x64"$'\n'"$version arm64" ]]
+[[ "$(plan --arch all 2> "$tmp/unsigned.log")" == "$version arm64" ]]
+pack_asset "$local_dir" "$version" arm64-build arm64
+arm="$tag-linux-arm64.tar.xz"
+x64_hash="$(sha256sum "$files/$archive")"
+[[ "$(publish --arch arm64 --signing-output "$tmp/arm.digest")" == uploaded ]]
+[[ "$(< "$tmp/arm.digest")" == "sha256=$(awk '{print $1}' "$files/$arm.sha256")" ]]
+[[ "$(publish --arch arm64)" == present ]]
+[[ -z "$(plan --arch all 2> "$tmp/unsigned.log")" ]]
+[[ "$(sha256sum "$files/$archive")" == "$x64_hash" ]]
+reset_remote
+"$GH_BIN" release upload "$tag" "$local_dir/$arm"
+[[ "$(plan --arch all --repair-list "$tmp/repair")" == "$version x64" ]]
+[[ "$(< "$tmp/repair")" == "$version arm64" ]]
+echo "ok  same-tag ARM64 backfill, signing digest and repairs are independent of x64"
+
 reset_remote
 rm -f "$local_dir/$archive.asc"
 bundle concurrent
@@ -181,7 +199,7 @@ for workflow, job, step in (("build-node", "plan", "decide"), ("publish-node", "
     Path(f"{step}.sh").write_text(next(s["run"] for s in steps if s.get("id") == step))
 PY
 export GITHUB_OUTPUT="$tmp/outputs" GITHUB_REPOSITORY=example/builds
-export NODE_VERSION="$version" REPAIR=false
+export NODE_VERSION="$version" REPAIR=false TARGET_ARCH=x64
 cp "$local_dir/$archive"{,.sha256,.manifest.json} dist/
 NODE_VERSION=v26.13.1 must_fail bash publish.sh
 printf 'untrusted signature\n' > "dist/$archive.asc"
@@ -219,9 +237,16 @@ run_decide() (
   source ./decide.sh
 )
 run_decide > "$tmp/plan.log" 2>&1
+grep -Fxq "versions=[{\"version\":\"$other\",\"arch\":\"arm64\"},{\"version\":\"$version\",\"arch\":\"arm64\"}]" "$tmp/plan"
+for v in "$version" "$other"; do
+  pack_asset dist "$v" 'arm64 release' arm64
+  TARGET_ARCH=arm64 NODE_VERSION="$v" GITHUB_OUTPUT="$tmp/$v.arm" bash publish.sh
+  [[ "$(< "$tmp/$v.arm")" == "sha256=$(awk '{print $1}' "dist/node-$v-linux-arm64.tar.xz.sha256")" ]]
+done
+run_decide > "$tmp/plan.log" 2>&1
 grep -Fxq 'has_work=false' "$tmp/plan"
 grep -Fxq 'versions=[]' "$tmp/plan"
-grep -Fxq "releases=[{\"version\":\"$other\",\"repair\":true}]" "$tmp/plan"
+grep -Fxq "releases=[{\"version\":\"$other\",\"arch\":\"x64\",\"repair\":true}]" "$tmp/plan"
 grep -Fq 'missing signing assets' "$tmp/plan.log"
 echo "ok  a metadata-only repair skips compilation and missing signatures stay visible"
 
@@ -230,8 +255,12 @@ jq '. + [{"version":"v26.0.0","files":["src"]}]' "$tmp/index.json" > "$tmp/mixed
 mv "$tmp/mixed" "$tmp/index.json"
 run_decide > "$tmp/plan.log" 2>&1
 grep -Fxq 'has_work=true' "$tmp/plan"
-grep -Fxq 'versions=["v26.0.0"]' "$tmp/plan"
-grep -Fxq "releases=[{\"version\":\"v26.0.0\",\"repair\":false},{\"version\":\"$other\",\"repair\":true}]" "$tmp/plan"
+grep -Fxq 'versions=[{"version":"v26.0.0","arch":"x64"},{"version":"v26.0.0","arch":"arm64"}]' "$tmp/plan"
+sed -n 's/^releases=//p' "$tmp/plan" | jq -e --arg v "$other" '
+  length == 3 and
+  ([.[] | select(.repair)] == [{version:$v,arch:"x64",repair:true}]) and
+  ([.[] | select(.version=="v26.0.0") | .arch] == ["x64","arm64"])
+' >/dev/null
 echo "ok  a mixed plan builds only the new version and repairs the partial release independently"
 
 # Repair is against the remote archive even when another build exists.
