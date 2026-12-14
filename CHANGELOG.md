@@ -16,9 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the selected major. Previously published archives remain unchanged.
 - Build checks verify the documentation, npm and npx launchers and versions,
   and the Corepack launcher when the build enables it.
-- Hosted Linux x64 releases get detached OpenPGP signatures, public keys
-  and GitHub attestations of the signatures. A maintainer can sign a
-  previously verified archive by version and SHA-256 without rebuilding.
+- Native GitHub runners build and smoke-test Linux x64 and ARM64 packages
+  independently. Each version shares one release tag across architectures.
+- Hosted builds get archive provenance, detached OpenPGP signatures, public
+  keys and GitHub attestations of the signatures. Maintainers can sign a
+  verified archive by version, architecture and SHA-256 without rebuilding.
 - The download verifier checks workflow identity, OpenPGP signature,
   public key, checksum and full-distribution manifest in one command.
 

@@ -266,13 +266,15 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 
 ### 校验下载
 
-下载本仓库同一版本的 Linux x64 包及配套文件，共 **6 个文件**。在可信的
+Linux AArch64 选 `arm64`，Linux x86-64 选 `x64`。下载同一版本、同一架构的
+压缩包及配套文件，共 **6 个文件**。在可信的
 `main` 检出目录中使用 Python 3.11+、GnuPG 2.4 和支持
 `gh attestation verify` 的新版 GitHub CLI。
 
 ```sh
 version=v24.24.0
-archive="node-${version}-linux-x64.tar.xz"
+arch=arm64
+archive="node-${version}-linux-${arch}.tar.xz"
 gh release download "node-${version}" --repo zackzergzeng/node-static-build-service \
   --pattern "$archive*" --dir downloads
 python3 .github/scripts/sign-node.py verify "downloads/$archive"
@@ -290,16 +292,29 @@ GnuPG 可能提示新公钥的所有者信任级别未知。单凭 GPG 验签成
 Node.js 官方源码的签名由构建阶段另行验证。
 首发三个版本的[公钥指纹和签名证明](SECURITY.md#first-release-fingerprints)可单独核对。
 
+ARM64 包及后续双架构构建还会为压缩包本身生成 GitHub 构建证明。
+沿用上面的 `archive` 变量，执行以下命令核对发布工作流身份和压缩包摘要。
+
+```sh
+repo=zackzergzeng/node-static-build-service
+gh attestation verify "downloads/$archive" --repo "$repo" \
+  --cert-identity "https://github.com/$repo/.github/workflows/publish-node.yml@refs/heads/main" \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+v22.24.0、v24.24.0、v26.15.0 的首发 x64 包构建时尚未启用压缩包证明，
+请用上面的六文件验签命令验证这些原件。
+
 ## GitHub 托管构建
 
 工作流合入公开仓库默认分支后，GitHub Actions 每天 UTC 04:15（北京时间 12:15）
 检查 Node.js 22、24、26。每次推送到 `main` 的改动包含
 `.github/workflows/build-node.yml` 时也会启动检查，包括引入该工作流的首次合并。
 工作流从 Node.js 发行索引为每个主版本选择最新稳定源码，
-编译缺少的 Linux x64 包，发布到对应的 `node-vX.Y.Z` Release。已发布且校验完整的包
+分别检查 Linux x64 和 ARM64，只编译缺少的架构，发布到同一个 `node-vX.Y.Z` Release。已发布且校验完整的包
 会跳过。定时任务跟踪各主版本的最新版本，不回填历史补丁版本。
 
-同一公开仓库内的 PR 如果改到了镜像、构建脚本或托管构建工作流，会为 Linux x64
+同一公开仓库内的 PR 如果改到了镜像、构建脚本或托管构建工作流，会为两种架构
 完整编译固定版本 `v26.13.1`。编译作业只有仓库读权限，解压并验证成品后上传
 Actions artifact，发布作业会跳过。
 
@@ -319,16 +334,15 @@ gh workflow run build-node.yml --ref "$(git branch --show-current)" \
   -f major=26 -f node_version=v26.13.1
 ```
 
-Alpine 容器编译静态 `node`，打包内置 npm、npx 及许可证。Ubuntu x64 runner
-随后检查压缩包的 SHA-256，解压后运行包里的 `node`、`npm`、`npx`，并检查
+GitHub 为 x64 和 ARM64 分别分配 `ubuntu-24.04` 和 `ubuntu-24.04-arm` 原生执行器。
+Alpine 容器编译静态 `node`，打包内置 npm、npx 及许可证。执行器随后检查压缩包的
+SHA-256，解压后核对 `process.arch`，运行包里的 `node`、`npm`、`npx`，并检查
 ELF 是否包含动态解释器或依赖的共享库。压缩包、校验文件及 manifest 作为
 Actions artifact 保留 1 天；正式发布的文件可在对应版本的 Release 下载。
 
-每个版本有独立的编译作业，超时为 300 分钟，只有仓库读权限。各版本分别执行
-[发布和签名](.github/workflows/publish-node.yml)，一个版本上传失败时，其余版本
-仍可完成签名。两个作业各自使用当次运行的临时令牌。私有仓库
-跳过版本查询、编译与发布。GitHub 托管任务生成 Linux x64 包，Linux arm64
-可在 ARM64 主机上本地编译。
+每个版本的每种架构有独立的编译作业，超时为 300 分钟，只有仓库读权限。
+[发布工作流](.github/workflows/publish-node.yml)按顺序向同一标签上传两种架构的包，
+为每个验收通过的包独立签名并生成构建证明。私有仓库跳过版本查询、编译与发布。
 
 ### 如何获取构建
 
@@ -340,12 +354,12 @@ Actions artifact 保留 1 天；正式发布的文件可在对应版本的 Relea
 
 ```sh
 # 浏览器或 curl：
-# https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.22.3
-# https://github.com/zackzergzeng/node-static-build-service/releases/download/node-v24.22.3/node-v24.22.3-linux-x64.tar.xz
+# https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0
+# https://github.com/zackzergzeng/node-static-build-service/releases/download/node-v24.24.0/node-v24.24.0-linux-x64.tar.xz
 
-gh release download node-v24.22.3 \
+gh release download node-v24.24.0 \
   --repo zackzergzeng/node-static-build-service \
-  --pattern 'node-v24.22.3-linux-x64.tar.xz*'
+  --pattern 'node-v24.24.0-linux-x64.tar.xz*'
 ```
 
 要查看已经发布的 Node 构建，打开仓库的 Releases 页面，或列出以 `node-v`
@@ -369,9 +383,9 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 不能用于批准原包签名。
 
 补签历史版本时，维护者可在 **Actions → Sign static Node.js** 选择 `main`，
-填写精确版本号和已验收构建记录中的压缩包 SHA-256（小写）。不要只凭待签名下载包
+填写精确版本号、架构和已验收构建记录中的压缩包 SHA-256（小写）。不要只凭待签名下载包
 自身提供的摘要批准签名。重试会核验并复用已有签名，补齐缺失的证明或公钥，发现
-冲突立即停止，不重新编译。
+冲突立即停止。补签和元数据修复都不会为旧包生成新的构建证明。
 
 ### 自托管构建的可选签名
 
@@ -396,7 +410,7 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 按提交查验对应的记录：
 
 - **CI** 运行 ShellCheck、Hadolint、构建选项、签名和发布恢复的离线测试。镜像作业构建 Dockerfile 并启动容器执行 `--help`。[CI 运行记录](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
-- **Build static Node.js** 列出每个 Linux x64 编译作业选定的 Node 版本。打开编译作业可查看压缩包解压后的运行结果和 Actions artifact。[构建记录](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
+- **Build static Node.js** 按 Node 版本和架构列出编译作业。打开作业可查看压缩包解压后的运行结果和 Actions artifact。[构建记录](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
 - **Releases** 列出实际发布的版本及其压缩包、校验文件和 manifest。[发布文件](https://github.com/zackzergzeng/node-static-build-service/releases)
 
 ## 许可证

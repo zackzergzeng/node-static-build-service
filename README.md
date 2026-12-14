@@ -317,13 +317,14 @@ also record the Alpine and OpenSSL versions.
 
 ### Verifying a download
 
-For the Linux x64 packages on this repository, download **all six files**
-for the same version. From a trusted checkout of `main`, use Python 3.11+,
+Choose `arm64` for Linux AArch64 or `x64` for Linux x86-64. Download **all six
+files** for the same version and architecture. From a trusted checkout of `main`, use Python 3.11+,
 GnuPG 2.4 and a current GitHub CLI with `gh attestation verify`.
 
 ```sh
 version=v24.24.0
-archive="node-${version}-linux-x64.tar.xz"
+arch=arm64
+archive="node-${version}-linux-${arch}.tar.xz"
 gh release download "node-${version}" --repo zackzergzeng/node-static-build-service \
   --pattern "$archive*" --dir downloads
 python3 .github/scripts/sign-node.py verify "downloads/$archive"
@@ -346,6 +347,20 @@ workflow. Node.js upstream authenticates its own source releases separately.
 See the [first release fingerprints](SECURITY.md#first-release-fingerprints)
 for the original three Linux x64 packages.
 
+The ARM64 packages and subsequent dual-architecture builds also have a
+GitHub build attestation for the archive itself. Check it against the
+publishing workflow using the same `archive` variable.
+
+```sh
+repo=zackzergzeng/node-static-build-service
+gh attestation verify "downloads/$archive" --repo "$repo" \
+  --cert-identity "https://github.com/$repo/.github/workflows/publish-node.yml@refs/heads/main" \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+The original x64 archives for v22.24.0, v24.24.0 and v26.15.0 predate
+archive attestations. Use the six-file signature verification above for them.
+
 ## GitHub-hosted builds
 
 Once this workflow is on the default branch of a public repository, GitHub
@@ -353,13 +368,13 @@ Actions checks Node.js 22, 24, and 26 every day at 04:15 UTC. For each major,
 it selects the newest stable source release in the Node.js distribution
 index. A push to `main` that changes `.github/workflows/build-node.yml`
 also starts this check, including the merge that introduces the workflow.
-A missing Linux x64 package is built and published under
-`node-vX.Y.Z`. Complete releases are skipped. The daily check follows the
+Linux x64 and ARM64 are checked separately. Missing packages are published
+under the same `node-vX.Y.Z` tag. The daily check follows the
 latest version of each major and does not backfill every historical patch.
 
 Pull requests from a branch of the same public repository compile
-`v26.13.1` for Linux x64 when the PR changes the image, build scripts, or
-hosted build workflow. This run uploads the tested package as an artifact.
+`v26.13.1` for both architectures when the PR changes the image, build scripts, or
+hosted build workflow. This run uploads each tested package as an artifact.
 The compile job has read-only repository access and the release job is skipped.
 
 From **Actions → Build static Node.js → Run workflow**, choose a branch and
@@ -379,18 +394,18 @@ gh workflow run build-node.yml --ref "$(git branch --show-current)" \
 ```
 
 The archive contains the static `node`, bundled npm and npx, and licensing
-files. After compiling in Alpine, the Ubuntu x64 runner verifies the archive
-checksum, extracts the package, runs its `node`, `npm`, and `npx`, and checks
+files. Each package compiles in Alpine on a native GitHub runner
+(`ubuntu-24.04` for x64, `ubuntu-24.04-arm` for ARM64). The runner verifies the archive
+checksum, extracts the package, checks `process.arch`, runs `node`, `npm` and `npx`, and checks
 the ELF binary for a dynamic interpreter and shared libraries. The Actions
 artifact contains the archive, its checksum and manifest, and is retained
 for one day. Published files remain available under the versioned Release.
 
-Each version compiles in a separate job with a 300-minute timeout and
-read-only repository access. Each version has its own [publication and signing
-jobs](.github/workflows/publish-node.yml). A failed upload for one version
-leaves the other versions eligible for signing. A private repository
-skips version lookup, compilation, and publishing. The hosted build produces
-Linux x64 packages. Build locally on an ARM64 host for Linux arm64.
+Each version and architecture compiles in a separate read-only job with a
+300-minute timeout. The [publication workflow](.github/workflows/publish-node.yml)
+serializes uploads to the same tag. Each tested package has independent
+signing and provenance jobs. Private repositories skip lookup, compilation
+and publishing.
 
 ### Fetching a build
 
@@ -402,12 +417,12 @@ Download a known Node version:
 
 ```sh
 # Browser or curl:
-# https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.22.3
-# https://github.com/zackzergzeng/node-static-build-service/releases/download/node-v24.22.3/node-v24.22.3-linux-x64.tar.xz
+# https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0
+# https://github.com/zackzergzeng/node-static-build-service/releases/download/node-v24.24.0/node-v24.24.0-linux-x64.tar.xz
 
-gh release download node-v24.22.3 \
+gh release download node-v24.24.0 \
   --repo zackzergzeng/node-static-build-service \
-  --pattern 'node-v24.22.3-linux-x64.tar.xz*'
+  --pattern 'node-v24.24.0-linux-x64.tar.xz*'
 ```
 
 To discover published Node builds, open the repository's Releases page, or
@@ -436,10 +451,11 @@ reports that manual signing is required. A different rebuild cannot authorize
 a signature for the remote original.
 
 For an older build, maintainers can run **Actions → Sign static Node.js**
-on `main`. Supply the exact Node version and the lowercase archive SHA-256
+on `main`. Supply the exact Node version, architecture and lowercase archive SHA-256
 from a previously verified build. Never approve a hash based solely on the
 download being signed. A retry verifies and reuses an existing signature,
-recovers missing signing files and stops on conflicts. It never recompiles.
+recovers missing signing files and stops on conflicts. Manual signing and
+metadata repairs cannot create build provenance for an earlier archive.
 
 ### Optional signing on a self-hosted builder
 
@@ -495,7 +511,7 @@ that architecture. QEMU emulation can be tens of times slower.
 For a given commit, check the following results:
 
 - **CI** runs ShellCheck, Hadolint, and offline tests for build options, signing and release recovery. Its image job builds the Dockerfile and starts the container to run `--help`. [CI runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
-- **Build static Node.js** shows the version selected for each Linux x64 compile. Open its compile job to see the extracted-package smoke test and the resulting Actions artifact. [Build runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
+- **Build static Node.js** lists jobs by Node version and architecture. Open a compile job for its smoke test and Actions artifact. [Build runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
 - **Releases** lists the versioned packages actually published with their checksum and manifest. [Release assets](https://github.com/zackzergzeng/node-static-build-service/releases)
 
 ## License

@@ -11,7 +11,7 @@ reporting:
 ## What this project does and does not do
 
 The source tree contains build scripts and a Dockerfile. GitHub Releases
-also distributes unofficial Linux x64 builds. See the
+also hosts unofficial Linux x64 and ARM64 builds. See the
 [download verification instructions](README.md#verifying-a-download).
 
 ## Recommendations
@@ -45,16 +45,19 @@ also distributes unofficial Linux x64 builds. See the
   ELF programs, and this `node` still cannot load native addons. See the
   License section in the README.
 - The publishing and signing jobs use separate per-job `GITHUB_TOKEN` values
-  with `contents: write`. Only signing receives `id-token: write` and
-  `attestations: write`. The compile container receives none of these credentials.
+  with `contents: write`. Only signing and archive provenance receive
+  `id-token: write` and `attestations: write`. The provenance job has read-only
+  access to contents and checks the artifact against the published digest.
+  The compile container receives none of these credentials.
   Do not add a personal access token or a signing secret to the hosted build.
 - The signing workflow checks the expected archive hash from the tested
   artifact or an explicit maintainer approval. It never extracts or runs a
   downloaded release. It generates a fresh signing key in a temporary GnuPG
   home and removes that home before requesting the GitHub attestation.
-  Each attestation authenticates one named OpenPGP signature, including
-  its embedded key. It does not certify the source or reproduce the build.
-- Each version has isolated publish and sign jobs. A metadata repair can
+  Its attestation authenticates one named OpenPGP signature, including
+  its embedded key. A separate build attestation binds the archive to the
+  publishing workflow. Manual signing cannot issue archive provenance.
+- Each version and architecture has isolated publish and sign jobs. A metadata repair can
   recover checksums from verified remote bytes, but only a matching tested
   artifact can automatically request signing. For manual recovery use the
   original build summary or other independently verified build records.
@@ -79,3 +82,13 @@ opens the corresponding GitHub attestation.
 | [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/attestations/80198559) | `11B5A782DFD11D22C0E0864271E98533D6B54AB7` |
 | [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/attestations/80198702) | `B37F147CE417E611652EFB831B5F9052D0E4DD6D` |
 | [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/attestations/80198719) | `A776052DFBF8E4C9BFD2B5002753713A385256E6` |
+
+The [native ARM64 build](https://github.com/zackzergzeng/node-static-build-service/actions/runs/49226925805)
+added packages to the same three releases. These packages have independent
+keys and attestations for both the archive and its signature.
+
+| Node.js | ARM64 build proof | Signature proof | OpenPGP fingerprint |
+| --- | --- | --- | --- |
+| v22.24.0 | [Archive](https://github.com/zackzergzeng/node-static-build-service/attestations/80868572) | [Signature](https://github.com/zackzergzeng/node-static-build-service/attestations/80868590) | `1A72D4112F3E06ADA757A2D270E74C109DE7B626` |
+| v24.24.0 | [Archive](https://github.com/zackzergzeng/node-static-build-service/attestations/80868652) | [Signature](https://github.com/zackzergzeng/node-static-build-service/attestations/80868606) | `ED4BFFD97DBFF42DF5D031B606E236AEC9CB7004` |
+| v26.15.0 | [Archive](https://github.com/zackzergzeng/node-static-build-service/attestations/80868614) | [Signature](https://github.com/zackzergzeng/node-static-build-service/attestations/80868658) | `77D92B8D0E359232835F0C3539AC3206B827F596` |
