@@ -5,9 +5,9 @@
 # Self-contained: the build context is this directory and check-and-build.sh
 # does the whole job (check, verify, compile, pack). Run from this directory:
 #   docker build -t node-static-build-service .
-ARG BASE_IMAGE=alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-FROM ${BASE_IMAGE}
-ARG BASE_IMAGE
+ARG ALPINE_VERSION=3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+FROM alpine:${ALPINE_VERSION}
+ARG ALPINE_VERSION
 
 # apk mirror for this image build only; nothing is installed at run time.
 # Default is the official Alpine CDN. In mainland China you may prefer a
@@ -41,7 +41,7 @@ RUN sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
       tini \
       tzdata \
       xz \
- && printf '%s\n' "$BASE_IMAGE" > /etc/node-static-base
+ && printf 'alpine:%s\n' "$ALPINE_VERSION" > /etc/node-static-base
 
 ENV TZ=UTC \
     DATA_DIR=/data \
