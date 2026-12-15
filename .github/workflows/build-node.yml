@@ -12,6 +12,7 @@ on:
       - '.github/scripts/node-*.sh'
       - '.github/scripts/node-smoke.js'
       - '.github/scripts/node_*.py'
+      - '.github/scripts/workflow-timings.py'
       - '.github/workflows/publish-node.yml'
       - '.github/workflows/build-node.yml'
   push:
@@ -41,7 +42,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: build-node-${{ github.repository }}-${{ github.ref }}
+  # An artifact-only regression must never hold up the scheduled release check.
+  group: build-node-${{ github.repository }}-${{ github.ref }}-${{ (github.event_name == 'pull_request' || inputs.node_version) && 'verify' || 'release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -210,6 +212,9 @@ jobs:
           mkdir -p "$stage"
           cp "$tar_path" "$sha_path" "$manifest_path" "$stage/"
           echo "stage=${stage}" >> "$GITHUB_OUTPUT"
+          # Only forward the builder's numeric measurements, never raw log text.
+          sed -nE 's/^.* Build timing: (source=[0-9]+s compile=[0-9]+s package=[0-9]+s)$/Build timing · \1/p' \
+            "$data/logs/check-and-build.log" >> "$GITHUB_STEP_SUMMARY" || echo "::warning::Build timing unavailable"
 
       - name: Smoke test the extracted release archive
         env:
@@ -318,3 +323,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B .github/scripts/sign-node.py audit
+
+  timings:
+    name: Report build timings
+    needs: [plan, compile, release]
+    if: >-
+      !cancelled() && github.event.repository.private == false &&
+      needs.plan.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Measure queue and completed steps for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          created=""
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+            created="$(gh api "$endpoint" --jq .created_at)"
+          fi
+          gh api --paginate --slurp "$endpoint/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            python3 -B .github/scripts/workflow-timings.py "$created" >> "$GITHUB_STEP_SUMMARY"

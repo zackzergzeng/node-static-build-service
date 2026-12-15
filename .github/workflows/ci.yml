@@ -34,6 +34,7 @@ jobs:
           bash tests/release-host.sh
           bash tests/protect-main.sh
           python3 -B tests/test_inventory.py
+          python3 -B tests/test_timings.py
           python3 -B tests/test_signing.py
 
   image:
