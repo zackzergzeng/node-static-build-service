@@ -6,7 +6,7 @@
 # Version selection matches find_latest there: the first index.json entry for
 # that major whose version is vMAJOR.MINOR.PATCH and whose files include src.
 #
-#   node-release.sh plan --repo owner/name --majors 22,24,26 [--index FILE]
+#   node-release.sh plan --repo owner/name [--majors all|LIST] [--index FILE]
 #   node-release.sh publish --repo owner/name --version v24.11.1 --assets-dir DIR
 #
 # plan writes the full versions to build, one per line. Majors with no stable
@@ -40,14 +40,15 @@ uploaded=0
 usage() {
   cat <<'USAGE'
 Usage:
-  node-release.sh plan --repo owner/name --majors 22,24,26 [--index FILE] [--build-only]
+  node-release.sh plan --repo owner/name [--majors all|LIST] [--index FILE] [--build-only]
                        [--arch x64|arm64|all] [--repair-list FILE] [--error-list FILE]
   node-release.sh publish --repo owner/name --version vX.Y.Z --assets-dir DIR
                           [--arch x64|arm64] [--self-hosted --notes-file FILE]
                           [--signing-output FILE]
 
 plan prints versions whose node-<version>-linux-<arch>.tar.xz (default x64) is
-missing or needs its metadata completed. An unverified existing archive is
+missing or needs its metadata completed. --majors accepts all tracked majors
+(default) or a comma-separated subset. An unverified existing archive is
 never overwritten. --build-only resolves versions without checking releases.
 --repair-list separates metadata-only repairs from versions requiring a build.
 With --arch all the lists contain one "version arch" pair per line.
@@ -396,12 +397,11 @@ upload_asset() {
 }
 
 cmd_plan() {
-  local majors="22,24,26"
+  local majors=all
   local index_file="" build_only=0 repair_list=""
-  local version="" major="" m="" index_path=""
+  local version="" major="" index_path=""
   local targets=x64 item state local_status error_list="" failed=0
   local -a major_list=() selected=() arches=()
-  local seen=" "
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -430,6 +430,7 @@ cmd_plan() {
   done
 
   require_public skip
+  majors="$(python3 -B "$script_dir/node_policy.py" majors "$majors")"
   case "$targets" in
     x64|arm64) arches=("$targets") ;;
     all) arches=(x64 arm64) ;;
@@ -461,17 +462,7 @@ cmd_plan() {
 
   IFS=',' read -r -a major_list <<< "$majors"
   [[ ${#major_list[@]} -gt 0 ]] || die "--majors is empty"
-  for m in "${major_list[@]}"; do
-    major="${m//[[:space:]]/}"
-    [[ -n "$major" ]] || die "empty major in --majors"
-    case "$major" in
-      22 | 24 | 26) ;;
-      *) die "unsupported major: ${major}" ;;
-    esac
-    if [[ "$seen" == *" $major "* ]]; then
-      continue
-    fi
-    seen+="$major "
+  for major in "${major_list[@]}"; do
     if ! version="$(select_version "$major" "$index_path")"; then
       die "could not read the Node.js index"
     fi
@@ -479,8 +470,7 @@ cmd_plan() {
       echo "skip: major ${major} has no stable source release" >&2
       continue
     fi
-    [[ "$version" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] || die "index returned unexpected version '${version}' for major ${major}"
-    [[ "$version" == "v${major}."* ]] || die "index returned ${version} for major ${major}"
+    python3 -B "$script_dir/node_policy.py" version "$version" "$major"
 
     for arch in "${arches[@]}"; do
       item="$version"
@@ -542,7 +532,7 @@ cmd_publish() {
   done
   if [[ "$self_hosted" == 0 ]]; then
     require_public deny
-    [[ "$version" =~ ^v(22|24|26)\. ]] || die "unexpected hosted version: ${version}"
+    python3 -B "$script_dir/node_policy.py" version "$version"
   elif [[ -n "$signing_output" ]]; then
     die "--signing-output is reserved for hosted releases"
   fi

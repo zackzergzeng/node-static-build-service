@@ -13,6 +13,18 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def read_json(path):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate key: {key}")
+            result[key] = value
+        return result
+
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
 def manifest(name, digest):
     return {
         "distribution": "full", "archive": name, "sha256": digest,
@@ -56,7 +68,7 @@ def check_sidecar(name, digest, sidecar, path):
         if path.read_bytes().splitlines() != [f"{digest}  {name}".encode("ascii")]:
             raise ValueError("checksum mismatch")
     elif sidecar == name + ".manifest.json":
-        data = json.loads(path.read_bytes())
+        data = read_json(path)
         # A numeric 1 compares equal to True in Python. Require JSON booleans.
         if (not isinstance(data, dict) or data.get("npm") is not True or data.get("npx") is not True
                 or any(data.get(k) != v for k, v in manifest(name, digest).items())):

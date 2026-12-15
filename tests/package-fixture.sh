@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# Keep the historical release fixtures usable after a line leaves active tracking.
+fixture_scripts() {
+  local repo="$1" dest="$2"
+  cp -R "$repo/.github/scripts" "$dest"
+  cp "$repo/tests/fixtures/node-workflow/release-policy.json" "$dest/"
+}
+
 # Independent example of the original full archive format. No Node install required.
 write_package_tree() {
   local root="$1" payload="$2"

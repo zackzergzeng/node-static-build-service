@@ -2,7 +2,6 @@
 # Exercise the real release CLI against a stateful, offline GitHub fixture.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-script="$root/.github/scripts/node-release.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -55,6 +54,9 @@ reset_remote() {
 
 # shellcheck source=tests/package-fixture.sh
 source "$root/tests/package-fixture.sh"
+mkdir -p "$tmp/run/.github"
+fixture_scripts "$root" "$tmp/run/.github/scripts"
+script="$tmp/run/.github/scripts/node-release.sh"
 bundle() { pack_asset "$local_dir" "$version" "$1"; }
 
 publish() {
@@ -189,7 +191,7 @@ echo "ok  the publisher and signer require the same manifest fields and types"
 # Run the actual Actions shell steps. GitHub starts each publisher in a
 # separate workspace and only supplies its own named artifact.
 mkdir -p "$tmp/run/dist"
-ln -s "$root/.github" "$tmp/run/.github"
+ln -s "$root/.github/workflows" "$tmp/run/.github/workflows"
 cd "$tmp/run"
 python3 - <<'PY'
 from pathlib import Path
@@ -229,7 +231,7 @@ echo "ok  a failed second publisher cannot suppress another version's signing in
 printf '[{"version":"%s","files":["src"]},{"version":"%s","files":["src"]}]\n' \
   "$version" "$other" > "$tmp/index.json"
 run_decide() (
-  export REPO_PRIVATE=false NODE_VERSION='' MAJOR_INPUT=all DEFAULT_BRANCH=main
+  export REPO_PRIVATE=false NODE_VERSION='' MAJOR_INPUT=all DEFAULT_BRANCH=main GITHUB_EVENT_NAME=schedule
   export GITHUB_REF=refs/heads/main GITHUB_OUTPUT="$tmp/plan" RUNNER_TEMP="$tmp"
   : > "$GITHUB_OUTPUT"
   # Inject just the fixture index into the regular release CLI.

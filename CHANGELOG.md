@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The hosted release policy defines tracked majors, historical verification
+  lines and the exact PR regression version. CI checks the dispatch menu.
 - Standard builds include `dependencies.json`, `build-info.json` and a
   package-level SPDX 2.3 SBOM in the archive.
 - Daily read-only release checks and `verify-all` authenticate the signature

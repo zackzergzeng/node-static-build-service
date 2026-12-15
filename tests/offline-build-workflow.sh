@@ -5,7 +5,6 @@ set -euo pipefail
 unset GH_TOKEN GITHUB_TOKEN GNUPGHOME
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-script="${root}/.github/scripts/node-release.sh"
 workflow="${root}/.github/workflows/build-node.yml"
 index="${root}/tests/fixtures/node-workflow/index.json"
 fail=0
@@ -88,6 +87,8 @@ write_release() {
 
 # shellcheck source=tests/package-fixture.sh
 source "$root/tests/package-fixture.sh"
+fixture_scripts "$root" "$stub/scripts"
+script="$stub/scripts/node-release.sh"
 
 attest_full() {
   local rel="$1" version="$2" sum="$3"
@@ -488,6 +489,7 @@ test_publish_lookup_failure_does_not_create() {
 
 test_workflow_shape() {
   python3 - "$workflow" "$script" <<'PY'
+import json
 import re
 import sys
 from pathlib import Path
@@ -523,8 +525,9 @@ if on["schedule"] != [{"cron": "15 4 * * *"}]:
 major = on["workflow_dispatch"]["inputs"]["major"]
 if major["default"] != "all":
     raise SystemExit("major default is not all")
-if major["options"] != ["all", "22", "24", "26"]:
-    raise SystemExit(f"major options are {major['options']}")
+policy = json.loads(Path(workflow).parents[1].joinpath("scripts/release-policy.json").read_bytes())
+if major["options"] != ["all", *map(str, policy["tracked_majors"])]:
+    raise SystemExit(f"major options must match release-policy.json: {major['options']}")
 
 if doc["permissions"] != {}:
     raise SystemExit(f"workflow permissions are {doc['permissions']}")
@@ -539,7 +542,7 @@ if "github.event.pull_request.head.repo.full_name == github.repository" not in j
 if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
     raise SystemExit("PR verification may not publish")
 resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
-if "'v26.13.1'" not in resolve["env"]["NODE_VERSION"]:
+if "node_policy.py regression" not in resolve["run"]:
     raise SystemExit("PR regression build must use the original failing Node version")
 if list(jobs) != ["plan", "compile", "release", "audit"]:
     raise SystemExit(f"jobs are {list(jobs)}")

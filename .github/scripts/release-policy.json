@@ -1,0 +1,5 @@
+{
+  "tracked_majors": [22, 24, 26],
+  "verify_only_majors": [],
+  "regression_version": "v26.13.1"
+}

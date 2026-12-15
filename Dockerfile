@@ -51,6 +51,7 @@ ENV TZ=UTC \
     RUN_ON_START=0
 
 COPY check-and-build.sh entrypoint.sh .github/scripts/node-*.sh .github/scripts/node_*.py .github/scripts/node-smoke.js /usr/local/bin/
+COPY --chmod=0644 .github/scripts/release-policy.json /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/check-and-build.sh /usr/local/bin/entrypoint.sh \
       /usr/local/bin/node-release.sh /usr/local/bin/node-deliver.sh \
  && chmod 0644 /usr/local/bin/node-common.sh /usr/local/bin/node-build.sh /usr/local/bin/node_*.py /usr/local/bin/node-smoke.js

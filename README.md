@@ -391,6 +391,15 @@ Linux x64 and ARM64 are checked separately. Missing packages are published
 under the same `node-vX.Y.Z` tag. The daily check follows the
 latest version of each major and does not backfill every historical patch.
 
+Edit [release-policy.json](.github/scripts/release-policy.json) to change
+hosted versions. Only `tracked_majors` can be built, published or signed
+by the hosted workflow. To retire a line, move it to `verify_only_majors`
+so release audits and both download verification commands keep working.
+Set `regression_version` to an exact stable release in a tracked line.
+Keep the static `major` dropdown in [build-node.yml](.github/workflows/build-node.yml)
+in the same order as `tracked_majors`. CI checks this list and rejects invalid
+policies. Self-hosted `NODE_MAJOR` and custom dependency files remain independent.
+
 Pull requests from a branch of the same public repository compile
 `v26.13.1` for both architectures when the PR changes the image, build scripts, or
 hosted build workflow. This run uploads each tested package as an artifact.
