@@ -533,8 +533,11 @@ if doc["permissions"] != {}:
     raise SystemExit(f"workflow permissions are {doc['permissions']}")
 if doc["concurrency"]["cancel-in-progress"] != "${{ github.event_name == 'pull_request' }}":
     raise SystemExit("only superseded PR verification runs may be canceled")
-if "github.repository" not in doc["concurrency"]["group"]:
-    raise SystemExit("concurrency group is not per repository")
+if doc["concurrency"]["group"] != (
+    "build-node-${{ github.repository }}-${{ github.ref }}-"
+    "${{ (github.event_name == 'pull_request' || inputs.node_version) && 'verify' || 'release' }}"
+):
+    raise SystemExit("fixed-version builds and scheduled releases must queue separately per ref")
 
 jobs = doc["jobs"]
 if "github.event.pull_request.head.repo.full_name == github.repository" not in jobs["plan"]["if"]:
@@ -544,8 +547,15 @@ if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
 resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
 if "node_policy.py regression" not in resolve["run"]:
     raise SystemExit("PR regression build must use the original failing Node version")
-if list(jobs) != ["plan", "compile", "release", "audit"]:
+if list(jobs) != ["plan", "compile", "release", "audit", "timings"]:
     raise SystemExit(f"jobs are {list(jobs)}")
+timings = jobs["timings"]
+if (timings["permissions"] != {"contents": "read", "actions": "read"} or
+        timings["needs"] != ["plan", "compile", "release"] or
+        "github.event.repository.private == false" not in timings["if"] or
+        "needs.plan.result != 'skipped'" not in timings["if"] or
+        timings.get("continue-on-error") != "true"):
+    raise SystemExit("timing reports must be optional and read-only for public builds")
 
 def run_text(job):
     parts = []

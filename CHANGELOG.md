@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Exact-version verification has its own queue so a long regression build
+  cannot hold up scheduled release checks. Actions reports queue and stage times.
 - The builder waits for its log writer on exit so a caller can immediately
   read the complete status or failure message.
 - Each Node version publishes and signs independently. A missing checksum
