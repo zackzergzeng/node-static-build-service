@@ -44,6 +44,10 @@ chmod +x "$tmp/docker"
 host() { bash "$root/release.sh" "$@"; }
 host
 [[ -s "$DATA_DIR/output/$FILE.asc" ]]
+for var in MIN_WORK_MIB MIN_OUTPUT_MIB CHECK_LOG_MAX_MIB CHECK_LOG_BACKUPS BUILD_LOG_RETENTION_DAYS; do
+  grep ' check-and-build.sh$' "$LOG" | grep -Fq " -e $var "
+  if grep -v ' check-and-build.sh$' "$LOG" | grep -Fq " -e $var "; then exit 1; fi
+done
 [[ "$(grep -c 'node-deliver.sh notify' "$LOG")" == 2 ]]
 if grep -v 'node-deliver.sh publish' "$LOG" | grep -E 'GH_TOKEN|GITHUB_TOKEN|PUBLISH_GITHUB_REPO'; then exit 1; fi
 if grep -v 'node-deliver.sh sign' "$LOG" | grep -E '/keys|GNUPGHOME'; then exit 1; fi

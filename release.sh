@@ -58,7 +58,9 @@ step=build
 trap finish EXIT
 if [[ "${1:-}" != --existing ]]; then
   notify "starting"
-  "${run[@]}" -e NODE_VERSION -e JOBS -e KEEP_SOURCE -v "$data:/data" "$image" check-and-build.sh
+  "${run[@]}" -e NODE_VERSION -e JOBS -e KEEP_SOURCE -e MIN_WORK_MIB -e MIN_OUTPUT_MIB \
+    -e CHECK_LOG_MAX_MIB -e CHECK_LOG_BACKUPS -e BUILD_LOG_RETENTION_DAYS \
+    -v "$data:/data" "$image" check-and-build.sh
 fi
 
 step=verify

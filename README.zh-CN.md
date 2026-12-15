@@ -55,7 +55,7 @@ docker run --rm -v "$PWD/data:/data" node-static-build-service check-and-build.s
 
 # 看日志
 docker logs -f node-static-build
-tail -f data/logs/check-and-build.log
+tail -F data/logs/check-and-build.log
 tail -f data/logs/build-node-*-linux-*.log
 ```
 
@@ -77,6 +77,32 @@ docker run --rm -e NODE_VERSION=v24.22.3 -v "$PWD/data:/data" \
 docker rm -f node-static-build && docker rmi node-static-build-service
 # 需要时再删除数据目录
 ```
+
+## 自托管磁盘和日志管理
+
+更新镜像后，可先用只读挂载预览下次轮转和清理的日志。自定义参数时，预览和服务使用同一组环境变量。
+
+```sh
+docker run --rm --network none -v "$PWD/data:/data:ro" \
+  node-static-build-service check-and-build.sh --preview-logs
+```
+
+| 变量 | 默认值 | 作用 |
+| --- | ---: | --- |
+| `MIN_WORK_MIB` | 5120 | 下载、解压和编译所需的工作空间，单位 MiB |
+| `MIN_OUTPUT_MIB` | 512 | 安装目录及打包临时文件所需的空间，单位 MiB |
+| `CHECK_LOG_MAX_MIB` | 10 | 检查日志达到该大小后，下次运行时轮转，单位 MiB |
+| `CHECK_LOG_BACKUPS` | 5 | 保留带时间戳的检查日志备份数量，最少 1 份 |
+| `BUILD_LOG_RETENTION_DAYS` | 30 | 按最后修改时间清理超过指定天数的编译日志 |
+
+构建前会估算可用空间。同一文件系统上的工作目录和输出目录合并计算。
+定制构建额外计入 512 MiB 的依赖处理空间，每多一个不同的 Node 源码包再加 256 MiB。
+只处理源码时，基础工作空间按最多 1536 MiB 估算。仅重新打包时只检查输出空间。
+完整缓存命中和普通 `--check` 跳过这两项检查。空间阈值设为 `0` 可关闭对应检查。
+
+常规检查和构建会自动维护项目日志，跳过锁定的文件、链接和并发写入。
+`CHECK_LOG_MAX_MIB=0` 关闭轮转和备份清理，`BUILD_LOG_RETENTION_DAYS=0` 保留全部编译日志。
+日志维护不会清理输出、源码或配置文件。Docker 自身的容器日志保留策略需要单独设置。
 
 ## 用 JSON 定制依赖版本
 

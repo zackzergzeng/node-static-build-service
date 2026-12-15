@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native x64 and ARM64 integration runs build the custom example and test
   its packaged runtime, including an offline npm install and npx invocation.
 - A main branch ruleset and CODEOWNERS are available for admin activation.
+- Self-hosted builds check available space before downloading sources.
+  `--preview-logs` shows the next check log rotation and compiler log expiration.
 - Custom builds can export bundled versions with `--list-deps`, read JSON
   pins with `--config` or `NODE_DEPS_FILE`, and verify sources with `--check`.
   Each configuration has a separate local archive with `DEPENDENCIES.json`.
