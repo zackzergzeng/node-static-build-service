@@ -421,6 +421,13 @@ artifact contains the archive, its checksum and manifest, and is retained
 for seven days. Failure logs use the same retention period.
 Published files remain available under the versioned Release.
 
+An exact-version verification on `main` can run alongside the scheduled
+release check when runners are available. The Actions summary separates
+initial queue time, runner wait, build, smoke test, artifact upload and
+publication. The compile summary breaks down source preparation, compilation
+and packaging. Retries omit the initial wait because GitHub keeps the
+original run creation time. Timing data is optional.
+
 Each version and architecture compiles in a separate read-only job with a
 300-minute timeout. The [publication workflow](.github/workflows/publish-node.yml)
 serializes uploads to the same tag. Each tested package has independent
