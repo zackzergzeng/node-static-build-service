@@ -41,7 +41,7 @@ usage() {
   cat <<'USAGE'
 Usage:
   node-release.sh plan --repo owner/name --majors 22,24,26 [--index FILE] [--build-only]
-                       [--arch x64|arm64|all] [--repair-list FILE]
+                       [--arch x64|arm64|all] [--repair-list FILE] [--error-list FILE]
   node-release.sh publish --repo owner/name --version vX.Y.Z --assets-dir DIR
                           [--arch x64|arm64] [--self-hosted --notes-file FILE]
                           [--signing-output FILE]
@@ -50,7 +50,9 @@ plan prints versions whose node-<version>-linux-<arch>.tar.xz (default x64) is
 missing or needs its metadata completed. An unverified existing archive is
 never overwritten. --build-only resolves versions without checking releases.
 --repair-list separates metadata-only repairs from versions requiring a build.
-With --arch all both lists contain one "version arch" pair per line.
+With --arch all the lists contain one "version arch" pair per line.
+--error-list collects failed targets for a separate failing CI check. Without
+it plan returns nonzero after emitting all unaffected targets.
 publish uploads that archive, its .sha256 and its .manifest.json.
 Only a self-hosted publish with SIGN_KEY_ID can supply an .asc.
 --signing-output emits the tested SHA-256 only for identical published bytes.
@@ -254,23 +256,32 @@ signing_assets_present() {
   done
 }
 
-canonical_release_state() {
+# Run in a subshell so a conflict or failed lookup stops only this target.
+# stdout is one disposition. Detailed diagnostics always go to stderr.
+plan_target() {
   local version="$1"
+  tag="node-$version"
   canonical_names "$version"
+  load_release "$tag"
+  if [[ "$rel_status" == 404 ]]; then
+    echo "build: ${version} missing ${canon_tar} (release not found)" >&2
+    echo build
+    return
+  fi
   if ! asset_present "$canon_tar"; then
     echo "build: ${version} missing ${canon_tar}" >&2
-    return 0
+    echo build
+    return
   fi
   inspect_remote
   if [[ "$missing_metadata" == 1 ]]; then
-    echo "repair: ${version} has a verified archive with missing sidecars" >&2
-    return 0
+    echo "repair: $canon_tar has missing sidecars" >&2
+    echo repair
+    return
   fi
-  if ! signing_assets_present; then
-    echo "::warning::${tag} has missing signing assets. Retry the $arch signing job or use the original smoke-tested SHA-256 for manual signing." >&2
-  fi
-  echo "present: ${version} already has verified full ${canon_tar}" >&2
-  return 1
+  signing_assets_present || die "$tag $arch has missing signing assets. Retry signing with the original smoke-tested SHA-256."
+  echo "present: ${version} already has verified full ${canon_tar} metadata; signature audit follows separately" >&2
+  echo present
 }
 
 gh_cmd() {
@@ -328,7 +339,8 @@ NOTES
 
 Before extracting, [verify the signature and GitHub attestation](https://github.com/${repo_name}/blob/main/README.md#verifying-a-download)
 or follow the [中文验签说明](https://github.com/${repo_name}/blob/main/README.zh-CN.md#校验下载).
-Wait for the .asc, .pub.asc and .asc.sigstore.json files to appear.
+Wait for the .asc, .pub.asc and .asc.sigstore.json files and the archive attestation.
+The signed archive includes dependencies.json, build-info.json and sbom.spdx.json.
 
 OpenSSL is the copy bundled with this Node.js release. Select linux-x64
 or linux-arm64 for your machine. The source version was pinned from
@@ -387,7 +399,7 @@ cmd_plan() {
   local majors="22,24,26"
   local index_file="" build_only=0 repair_list=""
   local version="" major="" m="" index_path=""
-  local targets=x64 item
+  local targets=x64 item state local_status error_list="" failed=0
   local -a major_list=() selected=() arches=()
   local seen=" "
 
@@ -395,6 +407,7 @@ cmd_plan() {
     case "$1" in
       --build-only) build_only=1; shift ;;
       --arch) targets="${2:?}"; shift 2 ;;
+      --error-list) error_list="${2:?}"; shift 2 ;;
       --repair-list) repair_list="${2:?}"; shift 2 ;;
       --majors)
         majors="${2:?}"
@@ -444,6 +457,7 @@ cmd_plan() {
   fi
   jq -e 'type == "array"' "$index_path" >/dev/null || die "index is not a JSON array"
   if [[ -n "$repair_list" ]]; then : > "$repair_list"; fi
+  if [[ -n "$error_list" ]]; then : > "$error_list"; fi
 
   IFS=',' read -r -a major_list <<< "$majors"
   [[ ${#major_list[@]} -gt 0 ]] || die "--majors is empty"
@@ -468,31 +482,46 @@ cmd_plan() {
     [[ "$version" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] || die "index returned unexpected version '${version}' for major ${major}"
     [[ "$version" == "v${major}."* ]] || die "index returned ${version} for major ${major}"
 
-    if [[ "$build_only" != 1 ]]; then
-      tag="node-${version}"
-      load_release "$tag"
-    fi
     for arch in "${arches[@]}"; do
       item="$version"
       if [[ "$targets" == all ]]; then item+=" $arch"; fi
-      if [[ "$build_only" == 1 ]]; then
-        selected+=("$item")
-      elif [[ "$rel_status" == 404 ]]; then
-        echo "build: ${version} missing node-${version}-linux-${arch}.tar.xz (release not found)" >&2
-        selected+=("$item")
-      elif canonical_release_state "$version"; then
-        if [[ -n "$repair_list" ]] && asset_present "$canon_tar"; then
-          printf '%s\n' "$item" >> "$repair_list"
-        else
-          selected+=("$item")
+      state=build
+      if [[ "$build_only" != 1 ]]; then
+        # Preserve errexit inside the command substitution. Putting it in an
+        # if condition would suppress Bash error handling in nested functions.
+        set +e
+        state="$(set -e; plan_target "$version")"
+        local_status=$?
+        set -e
+        if (( local_status != 0 )); then
+          echo "failed: $version $arch was excluded from this plan" >&2
+          if [[ -n "$error_list" ]]; then
+            printf '%s\n' "$item" >> "$error_list"
+          else
+            failed=1
+          fi
+          continue
         fi
       fi
+      case "$state" in
+        build) selected+=("$item") ;;
+        repair)
+          if [[ -n "$repair_list" ]]; then
+            printf '%s\n' "$item" >> "$repair_list"
+          else
+            selected+=("$item")
+          fi
+          ;;
+        present) ;;
+        *) die "invalid plan result for $version $arch" ;;
+      esac
     done
   done
 
   if [[ ${#selected[@]} -gt 0 ]]; then
     printf '%s\n' "${selected[@]}"
   fi
+  return "$failed"
 }
 
 cmd_publish() {

@@ -1,0 +1,68 @@
+name: Test custom Node dependencies
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'entrypoint.sh'
+      - 'check-and-build.sh'
+      - 'dependencies.example.json'
+      - '.github/scripts/node-build.sh'
+      - '.github/scripts/node-common.sh'
+      - '.github/scripts/node-smoke.js'
+      - '.github/scripts/node_metadata.py'
+      - '.github/scripts/node_deps.py'
+      - '.github/scripts/node_sources.py'
+      - '.github/workflows/custom-deps.yml'
+      - 'tests/custom-integration.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-deps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    name: Compile and run example (${{ matrix.arch }})
+    if: github.event.repository.private == false
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the real example without release credentials
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          case "$TARGET_ARCH:$(uname -m)" in
+            x64:x86_64|arm64:aarch64) ;;
+            *) exit 1 ;;
+          esac
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          unset GH_TOKEN GITHUB_TOKEN
+          mkdir -p "$RUNNER_TEMP/data"
+          docker build -t node-static-build-service .
+          docker run --rm -v "$RUNNER_TEMP/data:/data" \
+            -v "$PWD/dependencies.example.json:/pins.json:ro" \
+            node-static-build-service check-and-build.sh --config /pins.json
+      - name: Check resolved versions, static linkage, npm and runtime APIs
+        run: bash tests/custom-integration.sh "$RUNNER_TEMP/data/output"
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: custom-log-${{ matrix.arch }}
+          path: ${{ runner.temp }}/data/logs
+          retention-days: 7
+          if-no-files-found: ignore

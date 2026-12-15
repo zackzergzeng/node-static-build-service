@@ -2,6 +2,7 @@
 # Offline checks for the public Node build workflow.
 # Does not compile Node.js, start GitHub Actions, or publish a release.
 set -euo pipefail
+unset GH_TOKEN GITHUB_TOKEN GNUPGHOME
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 script="${root}/.github/scripts/node-release.sh"
@@ -95,7 +96,9 @@ attest_full() {
   local man="node-${version}-linux-x64.tar.xz.manifest.json"
   write_release "$rel" "$version" 200 "$(jq -n --arg tar "$tar" --arg sum "sha256:$sum" \
     '{assets:[{name:$tar,state:"uploaded",digest:$sum},{name:($tar+".sha256"),state:"uploaded"},
-              {name:($tar+".manifest.json"),state:"uploaded"}]}')"
+              {name:($tar+".manifest.json"),state:"uploaded"},
+              (["asc","pub.asc","asc.sigstore.json"][] as $suffix |
+               {name:($tar+"."+$suffix),state:"uploaded",digest:$sum})]}')"
   mkdir -p "${rel}/files"
   printf '%s  %s\n' "${sum}" "${tar}" > "${rel}/files/${sha}"
   jq -n --arg archive "${tar}" --arg sha256 "${sum}" \
@@ -538,7 +541,7 @@ if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
 resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
 if "'v26.13.1'" not in resolve["env"]["NODE_VERSION"]:
     raise SystemExit("PR regression build must use the original failing Node version")
-if list(jobs) != ["plan", "compile", "release"]:
+if list(jobs) != ["plan", "compile", "release", "audit"]:
     raise SystemExit(f"jobs are {list(jobs)}")
 
 def run_text(job):
@@ -600,6 +603,13 @@ if (set(sign_doc["on"]) != {"workflow_call", "workflow_dispatch"} or
     raise SystemExit("signing workflow must be isolated and limited to public main")
 if jobs["plan"]["permissions"] != {"contents": "read"}:
     raise SystemExit("plan is not read-only")
+audit = jobs["audit"]
+if (audit["permissions"] != {"contents": "read", "attestations": "read"} or
+        audit["needs"] != ["plan", "release"] or "!cancelled()" not in audit["if"] or
+        "github.event_name != 'pull_request'" not in audit["if"] or "!inputs.node_version" not in audit["if"] or
+        "needs.plan.outputs.failures" not in text or "sign-node.py audit" not in run_text(audit) or
+        "--error-list" not in run_text(jobs["plan"])):
+    raise SystemExit("release failures must be reported independently in a read-only job")
 if jobs["compile"]["permissions"] != {"contents": "read"}:
     raise SystemExit("compile is not read-only")
 if jobs["compile"]["timeout-minutes"] != 300:
@@ -618,9 +628,17 @@ if "!inputs.node_version" not in jobs["release"]["if"]:
     raise SystemExit("pinned regression builds may publish")
 
 ci = yaml.load(Path(workflow).with_name("ci.yml").read_text(), Loader=Loader)
+custom = yaml.load(Path(workflow).with_name("custom-deps.yml").read_text(), Loader=Loader)
+integration = custom["jobs"]["integration"]
+if (custom["permissions"] != {"contents": "read"} or "permissions" in integration or
+        integration["strategy"]["matrix"]["arch"] != ["x64", "arm64"] or
+        "custom-integration.sh" not in run_text(integration) or
+        "check-and-build.sh --config" not in run_text(integration) or
+        any(item in run_text(integration) for item in ("PUBLISH_GITHUB_REPO", "SIGN_KEY_ID", "secrets."))):
+    raise SystemExit("custom compilation must run on both architectures without publishing")
 if ci["permissions"] != {"contents": "read"}:
     raise SystemExit("CI needs only read access")
-for job in [*jobs.values(), publish, sign, sign_job, provenance, *ci["jobs"].values()]:
+for job in [*jobs.values(), publish, sign, sign_job, provenance, integration, *ci["jobs"].values()]:
     for step in job.get("steps", []):
         if "uses" in step and not re.fullmatch(r".+@[0-9a-f]{40}", step["uses"]):
             raise SystemExit(f"unversioned action: {step['uses']}")
@@ -628,8 +646,8 @@ for job in [*jobs.values(), publish, sign, sign_job, provenance, *ci["jobs"].val
             if str(step["with"]["persist-credentials"]).lower() != "false":
                 raise SystemExit("checkout persists credentials")
         if step.get("uses", "").startswith("actions/upload-artifact"):
-            if step["with"].get("retention-days") != 1:
-                raise SystemExit("artifact retention is not 1 day")
+            if step["with"].get("retention-days") != 7:
+                raise SystemExit("artifact retention is not 7 days")
 
 compile_run = run_text(jobs["compile"])
 docker_at = compile_run.index("docker build")
@@ -683,6 +701,8 @@ if "linux-x64-full" in text or "linux-x64-local" in text:
     raise SystemExit("workflow offers a non-canonical asset name")
 if ".manifest.json" not in compile_run:
     raise SystemExit("compile does not keep the full-distribution manifest")
+if not all(term in compile_run for term in ("node_inventory.py", "node-smoke.js", "BUILDER_REVISION")):
+    raise SystemExit("verify the installed dependencies and run runtime tests before upload")
 if "--latest=false" not in open(script, encoding="utf-8").read():
     raise SystemExit("publish script dropped --latest=false")
 print("workflow shape ok")

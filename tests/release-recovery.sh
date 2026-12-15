@@ -91,9 +91,9 @@ grep -Fq "existing archive has different bytes" "$tmp/rejected.err"
 [[ "$(awk '{print $1}' "$files/$archive.sha256")" == "$first_hash" ]]
 [[ "$(sha256sum < "$files/$archive" | awk '{print $1}')" == "$first_hash" ]]
 # Capture this fixture's annotation so it cannot appear as a live CI warning.
-plan > "$tmp/selected" 2> "$tmp/unsigned.log"
+if plan > "$tmp/selected" 2> "$tmp/unsigned.log"; then exit 1; fi
 [[ ! -s "$tmp/selected" && "$(publish)" == present ]]
-grep -Fq "::warning::$tag has missing signing assets." "$tmp/unsigned.log"
+grep -Fq "$tag x64 has missing signing assets." "$tmp/unsigned.log"
 echo "ok  interrupted upload resumes against the original archive after a different rebuild"
 
 must_fail bash "$script" publish --self-hosted --repo example/builds --version "$version" --assets-dir "$local_dir"
@@ -136,15 +136,17 @@ echo "ok  retry after checksum upload is idempotent"
 must_fail plan --arch armv7
 must_fail publish --arch all
 [[ "$(plan --arch all --build-only)" == "$version x64"$'\n'"$version arm64" ]]
-[[ "$(plan --arch all 2> "$tmp/unsigned.log")" == "$version arm64" ]]
+[[ "$(plan --arch all --error-list "$tmp/unsigned" 2> "$tmp/unsigned.log")" == "$version arm64" ]]
+[[ "$(< "$tmp/unsigned")" == "$version x64" ]]
 pack_asset "$local_dir" "$version" arm64-build arm64
 arm="$tag-linux-arm64.tar.xz"
 x64_hash="$(sha256sum "$files/$archive")"
 [[ "$(publish --arch arm64 --signing-output "$tmp/arm.digest")" == uploaded ]]
 [[ "$(< "$tmp/arm.digest")" == "sha256=$(awk '{print $1}' "$files/$arm.sha256")" ]]
 [[ "$(publish --arch arm64)" == present ]]
-[[ -z "$(plan --arch all 2> "$tmp/unsigned.log")" ]]
+[[ -z "$(plan --arch all --error-list "$tmp/unsigned" 2> "$tmp/unsigned.log")" ]]
 [[ "$(sha256sum "$files/$archive")" == "$x64_hash" ]]
+[[ "$(< "$tmp/unsigned")" == "$version x64"$'\n'"$version arm64" ]]
 reset_remote
 "$GH_BIN" release upload "$tag" "$local_dir/$arm"
 [[ "$(plan --arch all --repair-list "$tmp/repair")" == "$version x64" ]]
@@ -262,6 +264,28 @@ sed -n 's/^releases=//p' "$tmp/plan" | jq -e --arg v "$other" '
   ([.[] | select(.version=="v26.0.0") | .arch] == ["x64","arm64"])
 ' >/dev/null
 echo "ok  a mixed plan builds only the new version and repairs the partial release independently"
+
+# A bad x64 checksum or a failed release lookup must leave the other
+# architecture and the completely unrelated major in the matrix.
+cp "$files/$archive.sha256" "$tmp/valid-sha"
+printf 'conflict\n' > "$files/$archive.sha256"
+printf '503\n' > "$RELEASE_FIXTURE_DIR/node-$other.http"
+run_decide > "$tmp/plan.log" 2>&1
+grep -Fxq 'versions=[{"version":"v26.0.0","arch":"x64"},{"version":"v26.0.0","arch":"arm64"}]' "$tmp/plan"
+grep -Fxq "failures=[\"$other x64\",\"$other arm64\",\"$version x64\",\"$version arm64\"]" "$tmp/plan"
+grep -Fq 'checksum mismatch' "$tmp/plan.log"
+grep -Fq 'HTTP 503' "$tmp/plan.log"
+printf '200\n' > "$RELEASE_FIXTURE_DIR/node-$other.http"
+for suffix in asc pub.asc asc.sigstore.json; do
+  printf 'present for planning\n' > "dist/$arm.$suffix"
+  "$GH_BIN" release upload "$tag" "dist/$arm.$suffix"
+done
+run_decide > "$tmp/plan.log" 2>&1
+grep -Fxq "failures=[\"$other arm64\",\"$version x64\"]" "$tmp/plan"
+grep -Fq "present: $version already has verified full $arm" "$tmp/plan.log"
+grep -Fq '"arch":"x64","repair":true' "$tmp/plan"
+cp "$tmp/valid-sha" "$files/$archive.sha256"
+echo "ok  plan isolates a checksum conflict and 503 without losing healthy work"
 
 # Repair is against the remote archive even when another build exists.
 pack_asset dist "$other" 'different rebuild'

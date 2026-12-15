@@ -60,7 +60,7 @@ default_jobs() {
 
 # --- Build steps --------------------------------------------------------------
 # These use the globals set before the build: version, archive, ossl,
-# source_dir, staging, build_log, JOBS, WITHOUT_NPM, OPENSSL_VERSION and
+# source_dir, staging, build_log, JOBS, WITHOUT_NPM, openssl_version and
 # OPENSSL_CONFIG_ARCH. prepare_source selects node_changelog.
 # verify_static sets runtime_openssl and npm_version.
 
@@ -70,7 +70,7 @@ check_build_tools() {
   for tool in make gcc g++ python3 tar readelf file; do
     command -v "${tool}" >/dev/null 2>&1 || missing+=("${tool}")
   done
-  if [[ -n "${OPENSSL_VERSION}" ]]; then
+  if [[ -n "${openssl_version}" ]]; then
     for tool in perl nasm; do
       command -v "${tool}" >/dev/null 2>&1 || missing+=("${tool}")
     done
@@ -127,23 +127,21 @@ openssl_source_version() {
 }
 
 replace_openssl() {
-  if [[ -z "${OPENSSL_VERSION}" ]]; then
-    log "[2/5] OPENSSL_VERSION is unset; keeping the OpenSSL shipped with Node.js"
+  if [[ -z "${openssl_version}" ]]; then
+    log "[2/5] keeping the OpenSSL shipped with Node.js"
     return 0
   fi
   local actual url expected=""
   cd "${source_dir}" || die "cannot enter ${source_dir}"
-  if [[ -n "${deps_plan:-}" ]]; then
-    expected="$(jq -r '.dependencies.openssl.sha256 // empty' <<< "$deps_plan")"
-    if [[ -z "$expected" && "$(openssl_source_version deps/openssl/openssl)" == "$OPENSSL_VERSION" ]]; then
-      log "[2/5] OpenSSL $OPENSSL_VERSION is already bundled"
-      return
-    fi
-    [[ "$OPENSSL_VERSION" != *+quic ]] || die "OpenSSL $OPENSSL_VERSION requires from_node"
+  expected="$(jq -r '.dependencies.openssl.sha256 // empty' <<< "$deps_plan")"
+  if [[ -z "$expected" && "$(openssl_source_version deps/openssl/openssl)" == "$openssl_version" ]]; then
+    log "[2/5] OpenSSL $openssl_version is already bundled"
+    return
   fi
-  log "[2/5] replacing bundled OpenSSL with ${OPENSSL_VERSION}"
-  ossl="$WORK_DIR/openssl-$OPENSSL_VERSION.tar.gz"
-  url="https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
+  [[ "$openssl_version" != *+quic ]] || die "OpenSSL $openssl_version requires from_node"
+  log "[2/5] replacing bundled OpenSSL with ${openssl_version}"
+  ossl="$WORK_DIR/openssl-$openssl_version.tar.gz"
+  url="https://github.com/openssl/openssl/releases/download/openssl-$openssl_version/openssl-$openssl_version.tar.gz"
   download "$ossl" "$url" || die "failed to download $url"
   download "$ossl.sha256" "$url.sha256" || die "failed to download $url.sha256"
   ossl_sha="$(grep -oE '[0-9a-fA-F]{64}' "$ossl.sha256" | head -n 1 | tr 'A-F' 'a-f')"
@@ -151,12 +149,12 @@ replace_openssl() {
   [[ -z "$expected" || "$expected" == "$ossl_sha" ]] || die "OpenSSL does not match configured sha256"
   rm -rf deps/openssl/openssl
   tar --no-same-owner -xzf "${ossl}" -C deps/openssl || die "failed to extract ${ossl}"
-  [[ -d "deps/openssl/openssl-${OPENSSL_VERSION}" ]] ||
-    die "OpenSSL archive did not contain openssl-${OPENSSL_VERSION}"
-  mv "deps/openssl/openssl-${OPENSSL_VERSION}" deps/openssl/openssl
+  [[ -d "deps/openssl/openssl-${openssl_version}" ]] ||
+    die "OpenSSL archive did not contain openssl-${openssl_version}"
+  mv "deps/openssl/openssl-${openssl_version}" deps/openssl/openssl
   actual="$(openssl_source_version deps/openssl/openssl)"
-  [[ "${actual}" == "${OPENSSL_VERSION}" ]] ||
-    die "bundled OpenSSL is ${actual}, expected ${OPENSSL_VERSION}"
+  [[ "${actual}" == "${openssl_version}" ]] ||
+    die "bundled OpenSSL is ${actual}, expected ${openssl_version}"
   [[ "${CHECK_ONLY:-0}" == 0 ]] || return 0
 
   # Node release archives are not Git repositories; neutralize the `git clean`
@@ -251,9 +249,9 @@ verify_static() {
   [[ "${actual}" == "${version}" ]] ||
     die "unexpected Node.js version: ${actual}, expected ${version}"
   runtime_openssl="$("${node_bin}" -p 'process.versions.openssl')"
-  if [[ -n "${OPENSSL_VERSION}" ]]; then
-    [[ "${runtime_openssl}" == "${OPENSSL_VERSION}" ]] ||
-      die "unexpected runtime OpenSSL ${runtime_openssl}, expected ${OPENSSL_VERSION}"
+  if [[ -n "${openssl_version}" ]]; then
+    [[ "${runtime_openssl}" == "${openssl_version}" ]] ||
+      die "unexpected runtime OpenSSL ${runtime_openssl}, expected ${openssl_version}"
   fi
   corepack="$("${node_bin}" -p 'process.config.variables.node_install_corepack')"
   if [[ "${corepack}" == true && ! -x "${staging}/bin/corepack" ]]; then

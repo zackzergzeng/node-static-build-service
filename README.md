@@ -17,8 +17,8 @@ depend on the host libc.
 1. Read `https://nodejs.org/dist/index.json` and pick the newest stable
    release of `NODE_MAJOR` (default `24`).
 2. Check a matching installation and verify the archive against every
-   available sidecar. Recover missing metadata and retry requested signing
-   or publication. Stop on conflicts and keep the files for inspection.
+   available sidecar. Recover missing metadata when possible. Stop on
+   conflicts and keep the files for inspection.
 3. Otherwise download `SHASUMS256.txt.asc`, GPG-verify it with the official
    Node.js release keyring ([nodejs/release-keys](https://github.com/nodejs/release-keys)
    `pubring.kbx`, cached under `/data/work/keyring/` for 7 days), then download
@@ -34,9 +34,9 @@ depend on the host libc.
 5. Move the verified tree into place and pack a `.tar.xz` with a checksum
    and, for canonical builds, a manifest. Remove the extracted sources and
    drop downloaded archives unless `KEEP_SOURCE=1`.
-6. When configured, sign and verify the tarball before publishing it to
-   `node-v<version>`. Signing and upload errors return a nonzero status,
-   preserve local artifacts and notify `NOTIFY_WEBHOOK` when set.
+6. For self-hosted distribution, run [release.sh](release.sh) on the host.
+   It verifies a private copy of the archive and can sign and publish it.
+   The scheduled build container receives no release credentials.
 
 Architecture follows the machine the container runs on: an x86_64 host
 produces `linux-x64`, an aarch64 host produces `linux-arm64`. Compilation
@@ -72,20 +72,11 @@ default `UTC`). Common environment variables:
 | `JOBS` | CPU count, capped at one job per 2 GiB of RAM | `make -j` parallelism |
 | `WITHOUT_NPM` | `0` | `1` passes `--without-npm` and writes a local `...-local` tree, which is not published. npm and npx are JavaScript scripts, not static executables |
 | `WITHOUT_COREPACK` | `0` | `1` passes `--without-corepack` only when this Node version still has that option. The result is also a `-local` archive and is not published. Node.js 26 rejects this setting |
-| `OPENSSL_VERSION` | empty | Replace bundled OpenSSL with a pinned version, e.g. `3.5.10`. Cache separately under `output/openssl-<version>/` |
 | `SKIP_GPG_VERIFY` | `0` | Set to `1` to skip signature checks (prints a warning; not recommended) |
 | `NODE_KEYRING` | empty | Local keyring for offline or air-gapped use, e.g. mounted at `/data/pubring.kbx` |
 | `KEYRING_MAX_AGE_DAYS` | `7` | Refresh the cached keyring after this many days; keep the cache if a refresh fails |
 | `KEEP_SOURCE` | `0` | Set to `1` to keep the source tarball after a successful build |
 | `OUTPUT_UID` / `OUTPUT_GID` | empty | `chown` finished artifacts to this owner |
-| `NOTIFY_WEBHOOK` | empty | URL that receives a POST at start, success, and failure |
-| `NOTIFY_FORMAT` | `plain` | `plain` sends `{"text":...}`; `wecom` / `dingtalk` use the WeCom/DingTalk bot shape; `feishu` uses the Feishu/Lark shape |
-| `NOTIFY_HOST` | container hostname | Machine name included in notifications |
-| `PUBLISH_GITHUB_REPO` | empty | `owner/repo` such as `zackzergzeng/node-static-build-service`. When set, upload the package, checksum, and optional signature to a GitHub Release tagged `node-v<version>`. Leave unset to keep artifacts local only |
-| `GH_TOKEN` | empty | Fine-grained personal access token with **Contents: Read and write** on that repository. The `gh` CLI also accepts `GITHUB_TOKEN`. Never commit the token; pass it from the environment or a gitignored `.env` |
-| `SIGN_KEY_ID` | empty | Require a verified detached signature (`*.tar.xz.asc`) from this key before upload |
-| `GNUPGHOME` | gpg default | Directory of the signing keyring; mount it into the container (mode 700) |
-
 Image-build argument:
 
 | Argument | Default | Meaning |
@@ -169,12 +160,13 @@ docker run --rm -v "$PWD/data:/data" -e KEEP_SOURCE=1 -e NODE_VERSION=v24.24.0 \
 Availability depends on the selected source release. `uv` is libuv and `ares`
 is c-ares. npm controls npx. ICU supplies `tz`, `cldr` and `unicode`. `crates`
 selects the Rust bundle. `inspector_protocol` uses a commit and `googletest`
-uses the exported source tree hash. With a config, put OpenSSL in
-`dependencies` and unset `OPENSSL_VERSION`. Omit any tools disabled with
+uses the exported source tree hash. Set `dependencies.openssl` in the JSON
+file for custom OpenSSL builds. The standalone `OPENSSL_VERSION` setting
+has been removed. A nonempty value stops the build. Omit tools disabled with
 `WITHOUT_NPM` or `WITHOUT_COREPACK`.
 
 Custom builds write `data/output/node-vX.Y.Z-linux-<arch>-custom-<config hash>.tar.xz`
-and a `.sha256`. They stay local even with `PUBLISH_GITHUB_REPO` set. The bundled
+and a `.sha256`. They are local only. The bundled
 `DEPENDENCIES.json` records the configuration, source versions, replacement
 origins, hashes and runtime versions. Run
 `jq '{node, dependencies: .configuration.dependencies}' DEPENDENCIES.json > rebuild.json`
@@ -202,6 +194,9 @@ output/node-v24.22.3-linux-x64/CHANGELOG.md
 output/node-v24.22.3-linux-x64/LICENSE
 output/node-v24.22.3-linux-x64/LICENSE.npm
 output/node-v24.22.3-linux-x64/NOTICE
+output/node-v24.22.3-linux-x64/dependencies.json
+output/node-v24.22.3-linux-x64/build-info.json
+output/node-v24.22.3-linux-x64/sbom.spdx.json
 output/node-v24.22.3-linux-x64.tar.xz
 output/node-v24.22.3-linux-x64.tar.xz.sha256
 output/node-v24.22.3-linux-x64.tar.xz.manifest.json
@@ -255,29 +250,61 @@ file node-v24.22.3-linux-x64/bin/node   # should report statically linked
 ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE node-v24.22.3-linux-x64/NOTICE
 ```
 
+### Standard package records
+
+New standard builds include three JSON files inside the archive, covered
+by its checksum and signature. Existing downloads are unchanged.
+
+- `dependencies.json` lists bundled versions, runtime values, and installed
+  npm and Corepack packages. `source_only` identifies components seen only
+  in the sources.
+- `build-info.json` records the source and binary hashes, source signature
+  check, target, base image, installed Alpine packages, toolchain, configure
+  flags and builder commit when supplied by Actions.
+- `sbom.spdx.json` is a package-level SPDX 2.3 inventory. It distinguishes
+  runtime dependencies from source inputs. License fields marked
+  `NOASSERTION` require independent review.
+
 ### Cache and retries
 
-With `OPENSSL_VERSION=3.5.10` the same filenames live under
-`output/openssl-3.5.10/`. The builder checks the cached executable's OpenSSL
-version before reuse. Older builds with a custom OpenSSL used the default
-output directory. Move those builds aside before switching back to bundled
-OpenSSL. A different tarball cannot replace a published asset of the same name.
-
-Both `--check` and a normal run detect conflicting checksums or manifests.
-With one valid sidecar or a signature verified against `SIGN_KEY_ID`, a
-normal run restores missing metadata without changing the archive. Recovery
-checks the actual archive for the full npm layout. With no such evidence the
-builder repacks the installed tree. To rebuild from source, move the
-corresponding output directory aside.
+`--check` and normal builds reject conflicting metadata. One valid sidecar
+allows recovery of the other after checking the full archive layout.
+With no sidecars, the builder repacks an unsigned installation. For a signed
+archive, use `release.sh --existing` with the original key to recover both
+sidecars without repacking. For a clean rebuild, use a fresh `DATA_DIR`.
+This is required when migrating an old cache that lacks the new records.
+Keep older OpenSSL builds separate. Published files are never replaced.
 
 ## Distributing builds
 
-Finished packages can be published to [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
-on this repository. That avoids running your own object storage.
+Run the wrapper on a Linux Docker host after building the image. Use a
+dedicated directory writable by your host account. The default command
+builds and verifies locally. Set release options in the host environment
+only. The build service rejects signing, publishing and webhook credentials.
 
-Set `PUBLISH_GITHUB_REPO` to `owner/repo` and put a token in `GH_TOKEN` (or
-`GITHUB_TOKEN`). Use a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
-with **Contents: Read and write** on that repository. Never commit the token.
+```sh
+export DATA_DIR="$PWD/release-data"
+NODE_MAJOR=24 bash release.sh
+
+# Retry verification of an exact version already present in DATA_DIR.
+NODE_VERSION=v24.24.0 bash release.sh --existing
+```
+
+| Host variable | Use |
+| --- | --- |
+| `BUILDER_IMAGE` | Local image tag, default `node-static-build-service`. Each run pins its image ID. |
+| `GNUPGHOME` / `SIGN_KEY_ID` | Dedicated keyring outside `DATA_DIR` and the signing key fingerprint. See [self-hosted signing](#optional-signing-on-a-self-hosted-builder). |
+| `PUBLISH_GITHUB_REPO` | Set to your own `owner/repo` to enable publication. |
+| `GH_TOKEN` | Fine-grained token with **Contents: Read and write** on that repository. `GITHUB_TOKEN` is also accepted. |
+| `NOTIFY_WEBHOOK` | Optional secret URL for start, completion and failure messages. |
+| `NOTIFY_FORMAT` / `NOTIFY_HOST` | `plain` (default), `wecom`, `dingtalk` or `feishu` and a display name (default host name). |
+
+For scheduled publication, call `bash release.sh` from the host scheduler.
+Never mount the Docker socket, keyring or a file with secrets into the build
+container. The wrapper verifies the snapshot offline. Only the offline
+signer mounts the keyring. Only the uploader receives the token and, when
+signing is enabled, the public key. A separate container sends notifications.
+Custom packages and unverified sources are ineligible.
 
 The job creates a Release tagged `node-v<version>` and uploads the archive,
 its SHA-256 sidecar, its full-distribution manifest, and the verified signature
@@ -296,8 +323,7 @@ These tags are deliberately separate from the project's own semver tags such
 as `0.1.0`. Releases are created with `--latest=false` so a Node build does
 not become the repository's "Latest" release.
 
-If `PUBLISH_GITHUB_REPO` is unset, behavior is unchanged: artifacts stay
-under `/data/output`. A failed publish sends a webhook notification when
+Without `PUBLISH_GITHUB_REPO`, artifacts stay under `$DATA_DIR/output`. A failed publish sends a webhook notification when
 `NOTIFY_WEBHOOK` is set and leaves local artifacts in place.
 
 Each file on a GitHub Release must be under 2 GiB, and a single release may
@@ -327,7 +353,7 @@ arch=arm64
 archive="node-${version}-linux-${arch}.tar.xz"
 gh release download "node-${version}" --repo zackzergzeng/node-static-build-service \
   --pattern "$archive*" --dir downloads
-python3 .github/scripts/sign-node.py verify "downloads/$archive"
+python3 .github/scripts/sign-node.py verify-all "downloads/$archive"
 ```
 
 Wait for a successful exit before extracting or running the archive. Each
@@ -347,19 +373,12 @@ workflow. Node.js upstream authenticates its own source releases separately.
 See the [first release fingerprints](SECURITY.md#first-release-fingerprints)
 for the original three Linux x64 packages.
 
-The ARM64 packages and subsequent dual-architecture builds also have a
-GitHub build attestation for the archive itself. Check it against the
-publishing workflow using the same `archive` variable.
-
-```sh
-repo=zackzergzeng/node-static-build-service
-gh attestation verify "downloads/$archive" --repo "$repo" \
-  --cert-identity "https://github.com/$repo/.github/workflows/publish-node.yml@refs/heads/main" \
-  --source-ref refs/heads/main --deny-self-hosted-runners
-```
-
-The original x64 archives for v22.24.0, v24.24.0 and v26.15.0 predate
-archive attestations. Use the six-file signature verification above for them.
+`verify-all` also authenticates the archive attestation from
+[the publishing workflow](.github/workflows/publish-node.yml) on `main`.
+Only the exact first x64 archives for v22.24.0, v24.24.0 and v26.15.0
+predate these attestations. The verifier pins those names and SHA-256
+digests and still checks their signatures and all six files.
+The older `verify` command checks only the six downloaded files.
 
 ## GitHub-hosted builds
 
@@ -399,7 +418,8 @@ files. Each package compiles in Alpine on a native GitHub runner
 checksum, extracts the package, checks `process.arch`, runs `node`, `npm` and `npx`, and checks
 the ELF binary for a dynamic interpreter and shared libraries. The Actions
 artifact contains the archive, its checksum and manifest, and is retained
-for one day. Published files remain available under the versioned Release.
+for seven days. Failure logs use the same retention period.
+Published files remain available under the versioned Release.
 
 Each version and architecture compiles in a separate read-only job with a
 300-minute timeout. The [publication workflow](.github/workflows/publish-node.yml)
@@ -441,8 +461,11 @@ of the smoke-tested artifact, signs the original bytes and deletes its
 private key. It verifies the attestation and signature before attaching
 the three signing files. A release can briefly appear before signing ends.
 The compile job records the tested SHA-256 in its summary before artifact
-upload. If signing fails, rerun the failed job. The daily check warns about
-missing signing files without rebuilding or approving a new hash.
+upload. If signing fails, rerun the failed job. Every daily check audits all published packages for the supported majors.
+An independent read-only job checks GitHub digests and runs the equivalent
+of `verify-all`. It never signs, repairs or executes downloads. Lookup
+errors and conflicts exclude only the affected version and architecture.
+Failed checks are listed in the Actions summary and fail the run.
 
 If only the checksum or manifest is missing, the publisher checks the remote
 archive and restores missing metadata without compiling. If signing is
@@ -459,7 +482,7 @@ metadata repairs cannot create build provenance for an earlier archive.
 
 ### Optional signing on a self-hosted builder
 
-Mount a dedicated, writable `GNUPGHOME` (mode 700) outside the checkout.
+Set `GNUPGHOME` to a dedicated writable directory (mode 700) outside the checkout and `DATA_DIR`.
 The GPG agent needs to create sockets and lock files there. Set `SIGN_KEY_ID`
 to the full fingerprint of a key that can sign non-interactively. A primary fingerprint
 allows its signing subkeys. Append `!` to a subkey fingerprint to require that
@@ -499,7 +522,7 @@ that architecture. QEMU emulation can be tens of times slower.
   a smaller ARM board. That is why the default schedule is in the small hours.
 - **Network.** At run time the container needs `nodejs.org` and `github.com`
   (keyring download; a failed refresh falls back to the cache; fully offline
-  use is possible with `NODE_KEYRING`). Setting `OPENSSL_VERSION` also
+  use is possible with `NODE_KEYRING`). Pinning a separate OpenSSL release in JSON also
   downloads OpenSSL from GitHub releases. Custom versions may need the npm
   registry, GitHub API, release assets, libuv or SQLite download sites, and
   space to unpack an additional Node source tree. Setting `PUBLISH_GITHUB_REPO` also
@@ -512,6 +535,7 @@ For a given commit, check the following results:
 
 - **CI** runs ShellCheck, Hadolint, and offline tests for build options, signing and release recovery. Its image job builds the Dockerfile and starts the container to run `--help`. [CI runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/ci.yml)
 - **Build static Node.js** lists jobs by Node version and architecture. Open a compile job for its smoke test and Actions artifact. [Build runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/build-node.yml)
+- **Test custom Node dependencies** compiles the [example config](dependencies.example.json) on native x64 and ARM64 runners. It checks static linkage, runtime versions, crypto, TLS, internationalization, workers, compression and a local npm install with npx. It never publishes. [Integration runs](https://github.com/zackzergzeng/node-static-build-service/actions/workflows/custom-deps.yml)
 - **Releases** lists the versioned packages actually published with their checksum and manifest. [Release assets](https://github.com/zackzergzeng/node-static-build-service/releases)
 
 ## License
@@ -528,7 +552,7 @@ follow their own licenses:
   covers bundled libraries (including ICU under Unicode License v3, OpenSSL
   3.x under Apache License 2.0, V8 under a BSD-style license, and others).
   Each archive produced by this tool includes that file and a `NOTICE`.
-- Setting `OPENSSL_VERSION` to a 3.x release pulls
+- Pinning `dependencies.openssl` to a 3.x release pulls
   [OpenSSL](https://www.openssl.org/source/license.html) under Apache
   License 2.0. Releases before 3.0 remain under the older OpenSSL/SSLeay
   dual license.

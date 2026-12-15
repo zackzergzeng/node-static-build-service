@@ -6,9 +6,11 @@ on:
   pull_request:
     paths:
       - 'Dockerfile'
+      - '.dockerignore'
       - 'check-and-build.sh'
       - 'entrypoint.sh'
       - '.github/scripts/node-*.sh'
+      - '.github/scripts/node-smoke.js'
       - '.github/scripts/node_*.py'
       - '.github/workflows/publish-node.yml'
       - '.github/workflows/build-node.yml'
@@ -59,6 +61,7 @@ jobs:
       has_work: ${{ steps.decide.outputs.has_work || 'false' }}
       versions: ${{ steps.decide.outputs.versions || '[]' }}
       releases: ${{ steps.decide.outputs.releases || '[]' }}
+      failures: ${{ steps.decide.outputs.failures || '[]' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,7 +101,9 @@ jobs:
           esac
           list="${RUNNER_TEMP}/node-versions.txt"
           repairs="${RUNNER_TEMP}/node-repairs.txt"
+          errors="${RUNNER_TEMP}/node-errors.txt"
           : > "$repairs"
+          : > "$errors"
           if [[ -n "$NODE_VERSION" ]]; then
             if [[ ! "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] ||
                [[ "$MAJOR_INPUT" != all && "$NODE_VERSION" != "v${MAJOR_INPUT}."* ]]; then
@@ -107,7 +112,7 @@ jobs:
             fi
             printf '%s %s\n' "$NODE_VERSION" x64 "$NODE_VERSION" arm64 > "$list"
           else
-            args=(--majors "$majors" --repo "$GITHUB_REPOSITORY" --arch all --repair-list "$repairs")
+            args=(--majors "$majors" --repo "$GITHUB_REPOSITORY" --arch all --repair-list "$repairs" --error-list "$errors")
             if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
               args+=(--build-only)
             fi
@@ -124,6 +129,7 @@ jobs:
             echo "has_work=$(jq 'length > 0' <<< "$json")"
             echo "versions=$json"
             echo "releases=$releases"
+            echo "failures=$(jq -Rsc 'split("\n") | map(select(length > 0))' "$errors")"
           } >> "$GITHUB_OUTPUT"
 
   compile:
@@ -185,6 +191,7 @@ jobs:
           docker build -t node-static-build-service .
           docker run --rm \
             -e NODE_VERSION \
+            -e BUILDER_REVISION="$GITHUB_SHA" \
             -e WITHOUT_NPM=0 \
             -e WITHOUT_COREPACK=0 \
             -e TZ=UTC \
@@ -220,6 +227,9 @@ jobs:
           export PATH="$root/bin:/usr/bin:/bin"
           [[ "$(node --version)" == "$NODE_VERSION" ]]
           [[ "$(node -p 'process.platform + "-" + process.arch')" == "linux-$TARGET_ARCH" ]]
+          python3 -B "$GITHUB_WORKSPACE/.github/scripts/node_inventory.py" check "$root" "$NODE_VERSION" "$TARGET_ARCH"
+          jq -e --arg sha "$GITHUB_SHA" '.builder_revision == $sha' "$root/build-info.json"
+          timeout 60 node "$GITHUB_WORKSPACE/.github/scripts/node-smoke.js" "$NODE_VERSION" "$TARGET_ARCH"
           expected_npm="$(jq -er .version "$root/lib/node_modules/npm/package.json")"
           [[ "$(npm --version)" == "$expected_npm" ]]
           [[ "$(npx --version)" == "$expected_npm" ]]
@@ -240,7 +250,7 @@ jobs:
           name: node-${{ matrix.version }}-linux-${{ matrix.arch }}
           path: ${{ steps.built.outputs.stage }}
           compression-level: 0 # The package is already xz-compressed.
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
       - name: Upload compile log
@@ -249,7 +259,7 @@ jobs:
         with:
           name: compile-log-${{ matrix.version }}-linux-${{ matrix.arch }}
           path: ${{ runner.temp }}/node-data/logs
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: ignore
 
   release:
@@ -278,3 +288,33 @@ jobs:
       version: ${{ matrix.version }}
       arch: ${{ matrix.arch }}
       repair: ${{ matrix.repair }}
+
+  audit:
+    name: Verify releases and report failed targets
+    needs: [plan, release]
+    if: >-
+      !cancelled() && github.event.repository.private == false &&
+      github.event_name != 'pull_request' && !inputs.node_version &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report targets excluded during planning
+        if: needs.plan.outputs.failures != '[]'
+        env:
+          FAILED: ${{ needs.plan.outputs.failures }}
+        run: |
+          echo "::error::Release planning failed for $FAILED. Check the plan log."
+          echo "Excluded targets: $FAILED" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - name: Verify signed downloads and build provenance
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/sign-node.py audit

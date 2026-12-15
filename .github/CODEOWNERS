@@ -1,0 +1,10 @@
+# Checks that define build inputs, signing, publication and branch policy.
+/.github/CODEOWNERS @zackzergzeng
+/.github/workflows/ @zackzergzeng
+/.github/scripts/ @zackzergzeng
+/.github/rulesets/ @zackzergzeng
+/Dockerfile @zackzergzeng
+/.dockerignore @zackzergzeng
+/check-and-build.sh @zackzergzeng
+/entrypoint.sh @zackzergzeng
+/release.sh @zackzergzeng

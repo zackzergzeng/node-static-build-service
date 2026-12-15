@@ -32,21 +32,9 @@ services:
       CRON_SCHEDULE: "15 4 * * *"
       RUN_ON_START: "0"
       # JOBS: "4"
-      # NOTIFY_WEBHOOK: https://example.invalid/webhook
-      # NOTIFY_FORMAT: plain   # plain | wecom | dingtalk | feishu
-      # NOTIFY_HOST: build-01
-      # Optional: upload finished packages to a GitHub Release.
-      # Fine-grained PAT needs Contents: Read and write on the repo.
-      # Pass GH_TOKEN from the host environment or a gitignored .env;
-      # never commit the token. Artifact tags look like node-v24.22.3
-      # and are created with --latest=false so they do not become "Latest".
-      # PUBLISH_GITHUB_REPO: zackzergzeng/node-static-build-service
-      # GH_TOKEN: ${GH_TOKEN}
-      # SIGN_KEY_ID: "FULL_SIGNING_KEY_FINGERPRINT"
-      # GNUPGHOME: /gnupg
+      # For notifications, signing or publishing run release.sh on the host.
+      # Keep GitHub tokens, webhook URLs and keyrings out of this service.
     volumes:
       # For a fixed host path, use /opt/node-static-build:/data
       # If the host is SELinux Enforcing, append :Z
       - ./data:/data
-      # Use a dedicated directory (mode 700). The GPG agent writes sockets here.
-      # - /opt/node-static-build/gnupg:/gnupg

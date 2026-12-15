@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Standard builds include `dependencies.json`, `build-info.json` and a
+  package-level SPDX 2.3 SBOM in the archive.
+- Daily read-only release checks and `verify-all` authenticate the signature
+  and archive attestations. The three original x64 digests predate archive
+  attestations and still require a valid attested signature.
+- Native x64 and ARM64 integration runs build the custom example and test
+  its packaged runtime, including an offline npm install and npx invocation.
+- A main branch ruleset and CODEOWNERS are available for admin activation.
 - Custom builds can export bundled versions with `--list-deps`, read JSON
   pins with `--config` or `NODE_DEPS_FILE`, and verify sources with `--check`.
   Each configuration has a separate local archive with `DEPENDENCIES.json`.
@@ -30,15 +38,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read the complete status or failure message.
 - Each Node version publishes and signs independently. A missing checksum
   or manifest can be restored without rebuilding or trusting a new digest
-  for signing. The plan warns about incomplete signing assets.
-- Self-hosted builders verify the configured signer and archive before
-  upload and return an error on signing or publication failure. The optional
-  Compose example uses a dedicated writable directory for the GPG agent.
-- Cache hits verify existing metadata. Explicit OpenSSL builds use a
-  separate `output/openssl-<version>/` directory and check the runtime version.
+  for signing. A failed lookup, checksum conflict or missing signing file
+  fails the run after other versions and architectures proceed.
+- Cache hits check existing metadata. A trusted signature can recover
+  missing sidecars without replacing a signed archive.
 
 ### Changed
 
+- Self-hosted signing, upload and notifications now run through `release.sh`
+  on the host. Remove release credentials from the build service.
+- Set `dependencies.openssl` in a local JSON configuration for custom builds.
+  The old `OPENSSL_VERSION` variable is rejected. Standard packages use
+  only the bundled OpenSSL.
+- Build artifacts and failure logs are retained for seven days.
 - The builder, publisher and verifier share the manifest rules. Both build
   paths select stable sources and generate release notes using shared code.
 - Automatic parallelism accounts for cgroup memory limits. Configure keeps

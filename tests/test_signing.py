@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,7 @@ class SigningTests(unittest.TestCase):
         self.files = {}
         self.uploads = []
         self.approved = {}
+        self.provenance = []
         self.package(b"approved smoke-tested archive")
         self.release = signing.Release(REPO, VERSION, self.hash)
 
@@ -46,6 +48,8 @@ class SigningTests(unittest.TestCase):
 
     def github(self, *args):
         if args[0] == "api":
+            if args[1] == f"repos/{REPO}/attestations/sha256:{self.hash}":
+                return json.dumps({"attestations": self.provenance})
             self.assertEqual(args[1], f"repos/{REPO}/releases/tags/node-{VERSION}")
             return json.dumps({
                 "tag_name": f"node-{VERSION}", "draft": False, "prerelease": False,
@@ -54,8 +58,11 @@ class SigningTests(unittest.TestCase):
                            for k, v in self.files.items()],
             })
         if args[:2] == ("release", "download"):
-            name = args[args.index("--pattern") + 1]
-            Path(name).write_bytes(self.files[name])
+            directory = Path(args[args.index("--dir") + 1]) if "--dir" in args else Path(".")
+            for i, option in enumerate(args):
+                if option == "--pattern":
+                    name = args[i + 1]
+                    (directory / name).write_bytes(self.files[name])
         elif args[:2] == ("release", "upload"):
             self.assertNotIn("--clobber", args)
             self.assertNotIn(args[3], self.files)
@@ -65,15 +72,16 @@ class SigningTests(unittest.TestCase):
             digest = signing.sha256(args[2])
             Path(f"sha256:{digest}.jsonl").write_bytes(self.approved[digest])
         elif args[:2] == ("attestation", "verify"):
+            workflow = "publish-node" if args[2].name.endswith(".tar.xz") else "sign-node"
             self.assertEqual(args[args.index("--cert-identity") + 1],
-                             f"https://github.com/{REPO}/.github/workflows/sign-node.yml@refs/heads/main")
+                             f"https://github.com/{REPO}/.github/workflows/{workflow}.yml@refs/heads/main")
             self.assertEqual(args[args.index("--source-ref") + 1], "refs/heads/main")
             self.assertIn("--deny-self-hosted-runners", args)
             bundle = args[args.index("--bundle") + 1].read_bytes()
             digest = signing.sha256(args[2])
             if self.approved.get(digest) != bundle:
                 raise ValueError("untrusted attestation")
-            return self.release.signature.name
+            return args[2].name
         else:
             self.fail(args)
 
@@ -184,6 +192,69 @@ class SigningTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             self.release.publish("bundle")
         self.assertFalse(self.uploads)
+
+    def test_audit_authenticates_all_six_files_and_both_proofs_without_uploads(self):
+        self.attest()
+        self.release.publish("bundle")
+        self.uploads.clear()
+        bundle = {"verified": self.hash}
+        self.approved[self.hash] = (json.dumps(bundle) + "\n").encode()
+        self.provenance.append({"bundle": bundle})
+
+        def snapshot():
+            return json.loads(self.github("api", f"repos/{REPO}/releases/tags/node-{VERSION}"))
+
+        good = snapshot()
+        signing.audit_package(REPO, good, "x64")
+        for path in self.release.inputs + self.release.outputs:
+            with self.subTest(name=path.name), patch.dict(self.files):
+                del self.files[path.name]
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    signing.audit_package(REPO, snapshot(), "x64")
+                self.files[path.name] = b"changed"
+                with self.assertRaisesRegex(ValueError, "GitHub digest mismatch"):
+                    signing.audit_package(REPO, good, "x64")
+
+        for path, error in ((self.release.public, "public key mismatch"),
+                            (self.release.bundle, "untrusted attestation"),
+                            (self.release.inputs[1], "checksum mismatch")):
+            with self.subTest(name=path.name), patch.dict(self.files, {path.name: b"other bytes"}):
+                with self.assertRaisesRegex(ValueError, error):
+                    signing.audit_package(REPO, snapshot(), "x64")
+        self.provenance.clear()
+        with self.assertRaisesRegex(ValueError, "missing archive provenance"):
+            signing.audit_package(REPO, good, "x64")
+        self.provenance.append({"bundle": {"other": self.hash}})
+        with self.assertRaisesRegex(ValueError, "untrusted attestation"):
+            signing.audit_package(REPO, good, "x64")
+        self.assertFalse(self.uploads)
+
+    def test_legacy_exception_is_bound_to_the_original_repo_filename_and_hash(self):
+        self.attest()
+        self.release.publish("bundle")
+        archive = self.release.archive
+        with patch.object(signing, "REPOSITORY", REPO), patch.dict(signing.LEGACY_X64, {archive.name: self.hash}):
+            signing.verify_download(REPO, archive, provenance=True)
+            signing.LEGACY_X64[archive.name] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "missing archive provenance"):
+                signing.verify_download(REPO, archive, provenance=True)
+        with patch.dict(signing.LEGACY_X64, {archive.name: self.hash}):
+            with self.assertRaisesRegex(ValueError, "missing archive provenance"):
+                signing.verify_download(REPO, archive, provenance=True)
+
+    def test_audit_reports_failure_after_checking_later_pages_and_architectures(self):
+        pages = [[{"draft": False, "tag_name": tag}] for tag in ("0.1.0", "node-v22.24.0", "node-v26.15.0")]
+        with (patch.object(signing, "gh", return_value=json.dumps(pages)),
+              patch.dict(os.environ, GITHUB_STEP_SUMMARY="summary"),
+              patch.object(signing, "audit_package", side_effect=[ValueError("bad"), None, None, None]) as check,
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+              self.assertRaisesRegex(ValueError, "incomplete releases")):
+            signing.audit(signing.REPOSITORY)
+        self.assertEqual([c.args[-1] for c in check.call_args_list], ["x64", "arm64", "x64", "arm64"])
+        summary = Path("summary").read_text()
+        self.assertIn("Verified 3 packages. Failed 2.", summary)
+        self.assertIn("node-v22.24.0 x64", summary)
+        self.assertIn("node-v24.24.0 missing release", summary)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,9 @@
 # Self-contained: the build context is this directory and check-and-build.sh
 # does the whole job (check, verify, compile, pack). Run from this directory:
 #   docker build -t node-static-build-service .
-FROM alpine:3.22
+ARG BASE_IMAGE=alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
 
 # apk mirror for this image build only; nothing is installed at run time.
 # Default is the official Alpine CDN. In mainland China you may prefer a
@@ -16,10 +18,9 @@ ARG APK_MIRROR=dl-cdn.alpinelinux.org
 # This is the only place dependencies are installed:
 #   compile:         build-base (gcc, g++, make, binutils/readelf), linux-headers,
 #                    python3, tar, file
-#   OPENSSL_VERSION: nasm, perl, perl-text-template
+#   OpenSSL pin: nasm, perl, perl-text-template
 #   service:         bash, ca-certificates, curl, gnupg, github-cli, jq, tini, tzdata, xz
-# Pin the Alpine minor in FROM; follow that branch rather than individual apk
-# package versions.
+# Use the official multi-architecture index. Record the installed apk versions.
 # hadolint ignore=DL3018
 RUN sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
  && apk add --no-cache \
@@ -39,7 +40,8 @@ RUN sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
       tar \
       tini \
       tzdata \
-      xz
+      xz \
+ && printf '%s\n' "$BASE_IMAGE" > /etc/node-static-base
 
 ENV TZ=UTC \
     DATA_DIR=/data \
@@ -48,9 +50,10 @@ ENV TZ=UTC \
     CRON_SCHEDULE="15 4 * * *" \
     RUN_ON_START=0
 
-COPY check-and-build.sh entrypoint.sh .github/scripts/node-*.sh .github/scripts/node_*.py /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/check-and-build.sh /usr/local/bin/entrypoint.sh /usr/local/bin/node-release.sh \
- && chmod 0644 /usr/local/bin/node-common.sh /usr/local/bin/node-build.sh /usr/local/bin/node_*.py
+COPY check-and-build.sh entrypoint.sh .github/scripts/node-*.sh .github/scripts/node_*.py .github/scripts/node-smoke.js /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/check-and-build.sh /usr/local/bin/entrypoint.sh \
+      /usr/local/bin/node-release.sh /usr/local/bin/node-deliver.sh \
+ && chmod 0644 /usr/local/bin/node-common.sh /usr/local/bin/node-build.sh /usr/local/bin/node_*.py /usr/local/bin/node-smoke.js
 
 VOLUME ["/data"]
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/entrypoint.sh"]

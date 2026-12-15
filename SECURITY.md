@@ -25,10 +25,10 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
 - Leave `SKIP_GPG_VERIFY` at `0`. Skipping signature checks means a
   compromised `nodejs.org` (or a machine-in-the-middle) can feed the builder
   a trojaned tarball.
-- Treat `NOTIFY_WEBHOOK` as a secret. Do not commit a real URL. The cron job
-  environment is written to `/run/node-static-build-service.env` with mode
-  `0600` inside the container; still avoid sharing the data volume or image
-  layers that might contain the hook.
+- Keep `NOTIFY_WEBHOOK`, publishing tokens and signing keys on the Docker
+  host. The scheduled builder rejects them and persists only build settings.
+  Protect access to Docker itself. Anyone who can inspect a running
+  credentialed container may be able to read its environment.
 - Keep the cached keyring (`KEYRING_MAX_AGE_DAYS`, default 7) fresh enough
   that rotated Node.js release keys are picked up.
 - Do not run the container with `--privileged` or a mounted `docker.sock`.
@@ -61,13 +61,45 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
   recover checksums from verified remote bytes, but only a matching tested
   artifact can automatically request signing. For manual recovery use the
   original build summary or other independently verified build records.
-- On self-hosted builders configure a dedicated signing key by fingerprint.
-  The builder checks cached signatures against the key and the archive.
-  A failed signing request stops publication and leaves local files intact.
+- Run `bash release.sh` on a trusted Linux host with a dedicated data
+  directory and image. Only use `--existing` with your own trusted outputs.
+  The host snapshots the archive, verifies it offline, and pins its digest
+  across stages. The offline signer alone receives a dedicated keyring.
+  The uploader receives a public key when signing is enabled. It never
+  executes the package. An isolated notifier handles the webhook.
+  A failed verification or signing request stops publication.
+- A daily read-only job audits every published Node package on supported
+  lines, including the GitHub digests, signature proof, embedded key,
+  checksum, manifest and archive provenance. Only the three original x64
+  digests in `sign-node.py` predate archive provenance. They still require
+  authenticated signatures. Review failed runs in Actions. An audit failure
+  never approves new bytes for signing.
 - Protect write access to `main` and manual workflow dispatch. Anyone who can
   change the trusted workflow or approve a different archive digest can
   affect which packages receive a signature. Treat an absent signature,
   missing proof or unexpected signer identity as a verification failure.
+
+## Main branch policy
+
+The [ruleset](.github/rulesets/protect-main.json) and
+[CODEOWNERS](.github/CODEOWNERS) protect the build and release paths once
+the ruleset is activated. A repository administrator with GitHub CLI and
+`jq` can run these commands from a trusted checkout.
+
+```sh
+bash .github/scripts/protect-main.sh --show
+bash .github/scripts/protect-main.sh --apply
+bash .github/scripts/protect-main.sh --check
+```
+
+The script only creates a missing ruleset for this repository. It leaves
+existing rules unchanged and checks the result. Activation requires
+**Administration: write**. Do not grant that permission to build workflows.
+The policy blocks force pushes and deletion of `main` and requires a pull
+request with both CI checks up to date. Changes to the listed paths require
+owner review. A sole owner cannot approve their own PR. Administrators
+can bypass requirements through a PR for that case or an emergency.
+Record the reason in the PR and review both CI results before merging.
 
 ## First release fingerprints
 

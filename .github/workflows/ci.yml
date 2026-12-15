@@ -31,6 +31,9 @@ jobs:
           bash tests/offline-build-workflow.sh
           bash tests/release-recovery.sh
           bash tests/build-options.sh
+          bash tests/release-host.sh
+          bash tests/protect-main.sh
+          python3 -B tests/test_inventory.py
           python3 -B tests/test_signing.py
 
   image:

@@ -1,0 +1,97 @@
+"""Check the records inside a standard package independently of the compiler."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
+import node_inventory as package
+
+
+class InventoryTests(unittest.TestCase):
+    def setUp(self):
+        root = self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "bin").mkdir()
+        (root / "bin/node").write_bytes(b"binary")
+        self.npm = root / "lib/node_modules/npm"
+        self.module = self.npm / "node_modules/@team/tool"
+        for folder, name in ((self.npm, "npm"), (self.module, "@team/tool")):
+            folder.mkdir(parents=True)
+            (folder / "package.json").write_text(json.dumps({"name": name, "version": "1.0.0"}))
+        (self.module / "lib").mkdir()
+        (self.module / "lib/package.json").write_text('{"type":"module"}')
+        self.resolved = {"openssl": "3.5.0", "v8": "13.0.0", "uv": "1.50.0", "npm": "1.0.0",
+                         "acorn-walk": "8.3.4"}
+        self.runtime = {**self.resolved, "npx": "1.0.0", "node": "24.0.0"}
+        del self.runtime["acorn-walk"]
+        self.enterContext(patch.object(package, "inventory", return_value=self.resolved))
+        self.enterContext(patch.object(package, "runtime_versions", return_value=self.runtime))
+        self.enterContext(patch.object(package, "output", return_value="version"))
+        self.args = root, "v24.0.0", "x64"
+        source = root / "source.tar.gz"
+        source.write_bytes(b"source")
+        with patch.object(Path, "read_text", autospec=True, side_effect=self.read_text):
+            package.create(*self.args, root, source, "0", "--fully-static", "--prefix=/private/path")
+
+    @staticmethod
+    def read_text(path, *args, **kwargs):
+        if str(path) in ("/etc/node-static-base", "/etc/alpine-release"):
+            return "alpine"
+        with path.open(*args, **kwargs) as stream:
+            return stream.read()
+
+    def test_records_include_only_installed_packages_and_separate_source_inputs(self):
+        package.check(*self.args)
+        info = package.read_json(self.root / "build-info.json")
+        self.assertEqual(info["configure"], ["--fully-static", "--prefix=<staging>"])
+        deps = package.read_json(self.root / "dependencies.json")
+        self.assertEqual(deps["source_only"], ["acorn-walk"])
+        self.assertEqual([p["name"] for p in deps["installed"]], ["@team/tool", "npm"])
+        sbom = package.read_json(self.root / "sbom.spdx.json")
+        ids = {p["SPDXID"] for p in sbom["packages"]}
+        self.assertEqual(len(ids), len(sbom["packages"]))
+        self.assertIn({"spdxElementId": "SPDXRef-source", "relationshipType": "CONTAINS",
+                       "relatedSpdxElement": "SPDXRef-dep-acorn-walk"}, sbom["relationships"])
+        scoped = next(p for p in sbom["packages"] if p["name"] == "@team/tool")
+        self.assertEqual(scoped["externalRefs"][0]["referenceLocator"], "pkg:npm/%40team/tool@1.0.0")
+
+    def test_reject_changed_environment_inputs_binary_and_installed_tree(self):
+        with self.assertRaisesRegex(ValueError, "incorrect build target"):
+            package.check(self.root, "v24.0.0", "arm64")
+        for name, change, error in [
+            ("build-info.json", lambda doc: doc["source"].update(gpg_verified=False), "unverified"),
+            ("dependencies.json", lambda doc: doc["resolved"].update(uv="1.51.0"), "runtime uv"),
+            ("sbom.spdx.json", lambda doc: doc["packages"].pop(), "inconsistent SPDX"),
+            ("lib/node_modules/npm/package.json", lambda doc: doc.update(version="2.0.0"), "installed"),
+        ]:
+            path = self.root / name
+            original = path.read_text()
+            doc = json.loads(original)
+            change(doc)
+            path.write_text(json.dumps(doc))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, error):
+                package.check(*self.args)
+            path.write_text(original)
+        (self.root / "bin/node").write_bytes(b"swapped")
+        with self.assertRaisesRegex(ValueError, "binary digest"):
+            package.check(*self.args)
+
+    def test_reject_custom_or_missing_records(self):
+        marker = self.root / "DEPENDENCIES.json"
+        marker.touch()
+        with self.assertRaisesRegex(ValueError, "custom builds"):
+            package.check(*self.args)
+        marker.unlink()
+        for name in ("dependencies.json", "build-info.json", "sbom.spdx.json"):
+            path = self.root / name
+            saved = path.rename(self.root / "elsewhere")
+            path.symlink_to(saved)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "missing or invalid"):
+                package.check(*self.args)
+            saved.replace(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

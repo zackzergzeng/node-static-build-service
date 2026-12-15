@@ -311,7 +311,7 @@ class BuilderTests(unittest.TestCase):
         fake.chmod(0o755)
         self.env = dict(PATH=f"{fake.parent}:{os.environ['PATH']}", HOME=str(self.root),
                         DATA_DIR=str(self.data), NODE_VERSION="v22.1.2", NODE_DIST_URL=self.dist.as_uri(),
-                        WITHOUT_NPM="1", GH_LOG=str(self.gh_log), PUBLISH_GITHUB_REPO="example/builds",
+                        WITHOUT_NPM="1", GH_LOG=str(self.gh_log),
                         SKIP_GPG_VERIFY="1")
         self.fixture("v22.1.2", "1.51.0")
         self.fixture("v24.1.0", "1.52.1")

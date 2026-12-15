@@ -1,7 +1,11 @@
-.git
-.env
-.env.*
-data
-gnupg
-.gnupg
-**/__pycache__
+# Send only build inputs, even if the host keyring is next to the checkout.
+*
+!check-and-build.sh
+!entrypoint.sh
+!.github
+.github/*
+!.github/scripts
+.github/scripts/*
+!.github/scripts/node-*.sh
+!.github/scripts/node_*.py
+!.github/scripts/node-smoke.js

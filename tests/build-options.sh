@@ -7,7 +7,7 @@ build="${root}/check-and-build.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export DATA_DIR="${tmp}/data" NODE_VERSION=v24.9.1 SKIP_GPG_VERIFY=1
-unset OUTPUT_ROOT WORK_DIR LOG_DIR OPENSSL_VERSION
+unset GH_TOKEN GITHUB_TOKEN GNUPGHOME OUTPUT_ROOT WORK_DIR LOG_DIR OPENSSL_VERSION
 unset WITH_NPM WITHOUT_NPM WITHOUT_COREPACK PUBLISH_GITHUB_REPO SIGN_KEY_ID NOTIFY_WEBHOOK OUTPUT_UID
 mkdir -p "${tmp}/source" "${tmp}/bin"
 
@@ -104,7 +104,7 @@ if DATA_DIR="$tmp/layout" WITHOUT_NPM=1 bash "$build" --check-package-layout "$s
 fi
 grep -Fq 'missing or broken bin/corepack' "$tmp/link"
 rm -rf "$staging/lib/node_modules/corepack"
-if (WITHOUT_NPM=1 OPENSSL_VERSION='' verify_static) > "$tmp/corepack" 2>&1; then exit 1; fi
+if (WITHOUT_NPM=1 openssl_version='' verify_static) > "$tmp/corepack" 2>&1; then exit 1; fi
 grep -Fq 'configured to install Corepack' "$tmp/corepack"
 echo 'ok  an enabled Corepack cannot disappear from the runtime'
 
@@ -124,12 +124,16 @@ fi
 export PATH="${tmp}/bin:$PATH"
 printf 'old archive\n' > "$archive"
 printf 'signature for old archive\n' > "${archive}.asc"
+if bash "$build" > "$tmp/signed-no-metadata" 2>&1; then exit 1; fi
+grep -Fq 'missing metadata for signed archive' "$tmp/signed-no-metadata"
+[[ -s "$archive.asc" && "$(<"$archive")" == 'old archive' ]]
+rm "$archive.asc"
 bash "$build" > "${tmp}/cache-run"
 [[ ! -e "${archive}.asc" ]]
 (cd "${DATA_DIR}/output" && sha256sum -c "${name}.tar.xz.sha256")
 sha="$(awk '{print $1}' "${archive}.sha256")"
 jq -e --arg sha "$sha" '.distribution == "full" and .sha256 == $sha' "${archive}.manifest.json" >/dev/null
-echo 'ok  a cache with no sidecars is repacked and invalidates a stale signature'
+echo 'ok  missing metadata preserves a signed original and allows repacking unsigned caches'
 
 for sidecar in manifest.json sha256; do
   rm "$archive.$sidecar"
@@ -186,21 +190,13 @@ grep -Fq 'STATUS: new release' "${tmp}/unmarked"
 echo 'ok  changed exclusions and legacy local trees cause cache misses'
 
 rm "$pkg/README.md"
-OPENSSL_VERSION=3.5.11 bash "$build" --check > "$tmp/openssl-miss"
-grep -Fq "STATUS: new release, not built yet: ${DATA_DIR}/output/openssl-3.5.11/$name" "$tmp/openssl-miss"
-if OPENSSL_VERSION='../3.5.11' bash "$build" --check > "$tmp/bad-version" 2>&1; then exit 1; fi
-grep -Fq 'OPENSSL_VERSION must look like' "$tmp/bad-version"
-custom="$DATA_DIR/output/openssl-3.5.10"
-mkdir -p "$custom"
-cp -a "$pkg" "$archive"{,.sha256,.manifest.json} "$custom/"
-OPENSSL_VERSION=3.5.10 bash "$build" --check > "$tmp/openssl-match"
-grep -Fq "STATUS: up to date, already built: $custom/$name" "$tmp/openssl-match"
-cp -a "$custom/." "$DATA_DIR/output/openssl-3.5.11/"
-if OPENSSL_VERSION=3.5.11 bash "$build" > "$tmp/mismatch" 2>&1; then exit 1; fi
-grep -Fq 'cached OpenSSL 3.5.10 does not match 3.5.11' "$tmp/mismatch"
-bash "$build" --check > "$tmp/bundled"
-grep -Fq "STATUS: up to date, already built: $pkg" "$tmp/bundled"
-echo 'ok  custom OpenSSL caches are isolated and the runtime version must match'
+for mode in --check --print-distribution ""; do
+  if OPENSSL_VERSION=3.5.10 bash "$build" ${mode:+"$mode"} > "$tmp/bad-version" 2>&1; then exit 1; fi
+  grep -Fq 'dependencies.openssl' "$tmp/bad-version"
+done
+printf '{"dependencies":{"openssl":"3.5.10"}}\n' > "$tmp/pin.json"
+[[ "$(bash "$build" --config "$tmp/pin.json" --print-distribution)" == local ]]
+echo 'ok  standalone OpenSSL overrides fail closed and JSON overrides stay local'
 
 mkdir -p "$tmp/cgroup/memory"
 printf '%s\n' 1073741824 > "$tmp/cgroup/memory.max"

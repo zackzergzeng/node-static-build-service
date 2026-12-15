@@ -38,16 +38,8 @@ docker build --build-arg APK_MIRROR=mirrors.tuna.tsinghua.edu.cn -t node-static-
 ```
 
 默认每天 04:15（`TZ` 时区，默认为 `UTC`）检查一次。完整环境变量表见
-[README.md](README.md)。常用新增变量：`PUBLISH_GITHUB_REPO`（发布到
-GitHub Releases 的 `owner/repo`）、`GH_TOKEN`（只放在环境变量里）、
-`SIGN_KEY_ID`（可选，为 tarball 生成分离签名）。
-需要企业微信 / 钉钉 / 飞书通知时增加：
-
-```sh
--e NOTIFY_WEBHOOK='<your webhook URL>' -e NOTIFY_FORMAT=wecom   # 或 dingtalk、feishu
-```
-
-请把真实 webhook 当作密钥，不要提交到仓库。
+[README.md](README.md)。容器定时任务只负责构建。需要签名、上传或发送通知时，
+请在 Linux 宿主机运行 [release.sh](release.sh)，参见[分发产物](#分发产物)。
 
 ## 常用操作
 
@@ -143,11 +135,12 @@ docker run --rm -v "$PWD/data:/data" -e KEEP_SOURCE=1 -e NODE_VERSION=v24.24.0 \
 以 `--list-deps` 实际输出为准。`uv` 即 libuv，`ares` 即 c-ares。
 `npx` 跟随 `npm`，`tz`、`cldr` 和 `unicode` 随 ICU 提供。`crates` 表示整组 Rust 源码。
 `inspector_protocol` 使用提交号，`googletest` 使用导出的源码树摘要。
-使用配置时请将 OpenSSL 写在 `dependencies` 内，清空 `OPENSSL_VERSION`。
+标准构建只用 Node 自带的 OpenSSL。需要定制时，请在 JSON 中设置 `dependencies.openssl`。
+旧的 `OPENSSL_VERSION` 入口已移除，若仍传入非空值，构建会停止并提示迁移。
 启用 `WITHOUT_NPM` 或 `WITHOUT_COREPACK` 时，去掉对应的依赖项。
 
 定制包位于 `data/output/node-vX.Y.Z-linux-<架构>-custom-<配置摘要>.tar.xz`，
-附带 `.sha256`，即使配置了 `PUBLISH_GITHUB_REPO` 也只保存在本机。
+附带 `.sha256`，只保存在本机。
 包内 `DEPENDENCIES.json` 记录配置、源码版本、替换来源、摘要和实际运行版本。
 在解压目录下执行 `jq '{node, dependencies: .configuration.dependencies}' DEPENDENCIES.json > rebuild.json`
 可以导出相同的依赖选择。若之前排除了 npm 或 Corepack，重建时沿用对应环境变量。
@@ -171,6 +164,9 @@ output/node-v24.22.3-linux-x64/CHANGELOG.md
 output/node-v24.22.3-linux-x64/LICENSE
 output/node-v24.22.3-linux-x64/LICENSE.npm
 output/node-v24.22.3-linux-x64/NOTICE
+output/node-v24.22.3-linux-x64/dependencies.json
+output/node-v24.22.3-linux-x64/build-info.json
+output/node-v24.22.3-linux-x64/sbom.spdx.json
 output/node-v24.22.3-linux-x64.tar.xz
 output/node-v24.22.3-linux-x64.tar.xz.sha256
 output/node-v24.22.3-linux-x64.tar.xz.manifest.json
@@ -218,25 +214,52 @@ file node-v24.22.3-linux-x64/bin/node   # 应显示 statically linked
 ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE
 ```
 
+### 标准包内的构建记录
+
+新构建的标准包根目录多出三份文件，随压缩包一起校验和签名。已发布的包保持原样。
+
+- `dependencies.json` 记录源码依赖、实际运行版本和随 npm、Corepack 安装的各级包。
+  `source_only` 标记只能在源码中确认的组件。
+- `build-info.json` 记录源码和二进制的 SHA-256、源码验签结果、目标架构、基础镜像、
+  Alpine 包版本、工具链和编译参数。托管构建还会记录构建脚本的提交号。
+- `sbom.spdx.json` 是包级 SPDX 2.3 软件物料清单，区分运行依赖与源码输入。
+  许可证字段中的 `NOASSERTION` 表示仍需自行核实。
+
 ### 缓存与重试
 
-指定 `OPENSSL_VERSION=3.5.10` 时，构建结果存放在 `output/openssl-3.5.10/`，
-文件名保持不变。复用前会核对程序实际使用的 OpenSSL 版本。旧脚本曾把自定义
-OpenSSL 产物放在默认目录，切回内置版本前请先移走这类旧产物。
-
-`--check` 与正常运行都会核对已有校验文件和 manifest。若至少一份记录有效，或
-已有签名能通过 `SIGN_KEY_ID` 验证，正常运行会保留原压缩包并补齐缺失的记录。
-补齐完整包元数据前还会检查压缩包里的 npm 结构。没有这些凭据时才从安装目录重新打包。
-校验冲突时停止并保留现场。需要从源码重编时，移走对应的安装目录再运行。
+正常构建和 `--check` 都会检查已有校验文件与 manifest，冲突时停止并保留现场。
+只缺一份记录时，可根据另一份记录和压缩包结构恢复。两份记录都缺失时，
+未签名的缓存会从安装目录重新打包。已签名的包请配置原签名密钥，在宿主机上使用
+`release.sh --existing` 验签并恢复记录。旧包缺少上述构建记录时，请用新的
+`DATA_DIR` 重新构建，保留旧缓存和历史定制 OpenSSL 文件。
 
 ## 分发产物
 
-成品可以发布到本仓库的 [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)，
-不必自建对象存储。
+先构建镜像，在 Linux 宿主机使用当前用户可写的专用数据目录。默认只构建并验收。
 
-设置 `PUBLISH_GITHUB_REPO` 为 `owner/repo`，并把令牌放到 `GH_TOKEN`（或
-`GITHUB_TOKEN`）里。使用[细粒度个人访问令牌](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)，
-对该仓库授予 **Contents: Read and write**。不要把令牌提交进仓库。
+```sh
+export DATA_DIR="$PWD/release-data"
+NODE_MAJOR=24 bash release.sh
+
+# 重试时指定目录里已有的确切版本，跳过编译
+NODE_VERSION=v24.24.0 bash release.sh --existing
+```
+
+下列选项只在宿主机设置。构建容器会拒绝发布凭据、密钥和 webhook。
+
+| 宿主机环境变量 | 用途 |
+| --- | --- |
+| `BUILDER_IMAGE` | 本地镜像，默认 `node-static-build-service`。同一次运行固定使用同一镜像 ID。 |
+| `GNUPGHOME` / `SIGN_KEY_ID` | [专用密钥目录与签名指纹](#自托管构建的可选签名)，目录须放在 `DATA_DIR` 之外。 |
+| `PUBLISH_GITHUB_REPO` | 设为自己的 `owner/repo` 后启用上传。 |
+| `GH_TOKEN` | 仅授予目标仓库 **Contents: Read and write** 权限的细粒度令牌，也支持 `GITHUB_TOKEN`。 |
+| `NOTIFY_WEBHOOK` | 接收开始、完成与失败通知的私密 URL。 |
+| `NOTIFY_FORMAT` / `NOTIFY_HOST` | 通知格式可选 `plain`（默认）、`wecom`、`dingtalk`、`feishu`，显示名默认用宿主机名。 |
+
+需要定时发布时，用宿主机的定时任务调用 `bash release.sh`。请勿把 Docker 套接字、密钥或
+令牌挂进构建容器。脚本在离线容器里检查压缩包副本，仅离线签名容器能读取私钥，
+仅上传容器接收 GitHub 令牌和验签所需的公钥。通知由独立容器发送。
+定制包和未通过源码验签的包不能通过此入口发布。
 
 脚本按需创建 `node-v<version>` Release，上传压缩包、SHA-256 校验文件、完整包
 manifest 和启用签名后验证通过的分离签名。x64 和 arm64 构建机可将各自的包追加到同一个 Release。
@@ -249,7 +272,7 @@ npm 目录，再补传缺少的文件。无法取得摘要、包结构不完整�
 这些标签有意与项目自身的版本标签（例如 `0.1.0`）分开。创建时带
 `--latest=false`，避免 Node 产物变成仓库的 "Latest" Release。
 
-不设置 `PUBLISH_GITHUB_REPO` 时行为与原来相同，产物只留在 `/data/output`。
+不设置 `PUBLISH_GITHUB_REPO` 时，产物只留在 `$DATA_DIR/output`。
 发布失败会走现有的 webhook 通知（如果配置了 `NOTIFY_WEBHOOK`），并且不会
 删除本地产物。
 
@@ -277,7 +300,7 @@ arch=arm64
 archive="node-${version}-linux-${arch}.tar.xz"
 gh release download "node-${version}" --repo zackzergzeng/node-static-build-service \
   --pattern "$archive*" --dir downloads
-python3 .github/scripts/sign-node.py verify "downloads/$archive"
+python3 .github/scripts/sign-node.py verify-all "downloads/$archive"
 ```
 
 命令成功退出后再解包运行。每份新签名使用独立的 Ed25519 密钥。脚本先通过
@@ -292,18 +315,10 @@ GnuPG 可能提示新公钥的所有者信任级别未知。单凭 GPG 验签成
 Node.js 官方源码的签名由构建阶段另行验证。
 首发三个版本的[公钥指纹和签名证明](SECURITY.md#first-release-fingerprints)可单独核对。
 
-ARM64 包及后续双架构构建还会为压缩包本身生成 GitHub 构建证明。
-沿用上面的 `archive` 变量，执行以下命令核对发布工作流身份和压缩包摘要。
-
-```sh
-repo=zackzergzeng/node-static-build-service
-gh attestation verify "downloads/$archive" --repo "$repo" \
-  --cert-identity "https://github.com/$repo/.github/workflows/publish-node.yml@refs/heads/main" \
-  --source-ref refs/heads/main --deny-self-hosted-runners
-```
-
-v22.24.0、v24.24.0、v26.15.0 的首发 x64 包构建时尚未启用压缩包证明，
-请用上面的六文件验签命令验证这些原件。
+`verify-all` 还会核对压缩包本身的构建证明，确认来自 `main` 上的
+[发布工作流](.github/workflows/publish-node.yml)。v22.24.0、v24.24.0 和 v26.15.0
+的三个首发 x64 原包早于这项功能。只有文件名与固定 SHA-256 同时匹配才略过这一步，
+仍须完成六文件验签。原来的 `verify` 命令仅检查下载的六个文件。
 
 ## GitHub 托管构建
 
@@ -338,7 +353,7 @@ GitHub 为 x64 和 ARM64 分别分配 `ubuntu-24.04` 和 `ubuntu-24.04-arm` 原�
 Alpine 容器编译静态 `node`，打包内置 npm、npx 及许可证。执行器随后检查压缩包的
 SHA-256，解压后核对 `process.arch`，运行包里的 `node`、`npm`、`npx`，并检查
 ELF 是否包含动态解释器或依赖的共享库。压缩包、校验文件及 manifest 作为
-Actions artifact 保留 1 天；正式发布的文件可在对应版本的 Release 下载。
+Actions artifact 保留 7 天，失败编译日志同样保留 7 天。正式发布的文件可在对应版本的 Release 下载。
 
 每个版本的每种架构有独立的编译作业，超时为 300 分钟，只有仓库读权限。
 [发布工作流](.github/workflows/publish-node.yml)按顺序向同一标签上传两种架构的包，
@@ -376,7 +391,11 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 编译作业在上传前将已通过烟测的压缩包 SHA-256 记入作业摘要。发布后，签名作业
 用该摘要核对线上原件，签名后清理临时私钥。
 工作流验签并确认证明有效后才上传三个签名相关文件。Release 刚出现时签名可能
-仍在执行。若签名失败，请重跑失败作业。每日检查发现签名、公钥或证明缺失时会告警。
+仍在执行。若签名失败，请重跑失败作业。
+
+每日只读巡检会检查支持范围内所有已发布版本的两种架构，逐个下载并核对 GitHub 摘要，
+执行与 `verify-all` 相同的验收，不运行下载的程序，也不会自动补签。查询异常和校验冲突
+只会排除出错的版本与架构，其余工作继续。失败目标会列入 Actions 摘要，整次运行标为失败。
 
 如果只缺校验文件或 manifest，发布作业会核验远端原件并补齐元数据，无需编译。
 若签名仍不完整且没有原始验收包，修复作业会提示手动补签。重新构建得到的不同摘要
@@ -389,7 +408,7 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 
 ### 自托管构建的可选签名
 
-将专用的 `GNUPGHOME` 目录放在仓库之外，权限设为 `700`，以可写方式挂载到容器中。
+将专用的 `GNUPGHOME` 目录放在仓库和 `DATA_DIR` 之外，权限设为 `700`。宿主机脚本仅在签名时挂载它。
 GPG 代理需要在该目录中创建套接字和锁文件。
 将 `SIGN_KEY_ID` 设为可非交互签名的密钥完整指纹。
 主密钥指纹允许使用其签名子密钥。要限定某把子密钥，在该子密钥指纹后加 `!`。
@@ -406,6 +425,10 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 `--platform`、多阶段构建、BuildKit 等新特性，老版本 docker 也能构建镜像。
 
 ## 查看测试和发布结果
+
+[定制依赖集成测试](.github/workflows/custom-deps.yml)在原生 x64 和 ARM64 上实际编译
+[示例配置](dependencies.example.json)，检查静态链接与版本，运行加密、TLS、国际化、
+线程和压缩测试，再离线安装一个本地 npm 包并用 npx 执行。此工作流没有发布权限。
 
 按提交查验对应的记录：
 
