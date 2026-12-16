@@ -154,7 +154,7 @@ NODE_PACKAGE_VERSION="$NODE_VERSION-r2" MIN_WORK_MIB=999999999 bash "$tmp/revisi
 (
   cd "$DATA_DIR/output"
   sha256sum -c "$revised.tar.xz.sha256"
-  tar -xJOf "$revised.tar.xz" "$revised/NOTICE" | grep -q 'revised install'
+  [[ "$(tar -xJOf "$revised.tar.xz" "$revised/NOTICE")" == 'revised install' ]]
   jq -e --arg n "$revised.tar.xz" '.archive == $n' "$revised.tar.xz.manifest.json" >/dev/null
 )
 [[ "$(sha256sum < "$archive" | cut -d' ' -f1)" == "$sha" ]]
