@@ -11,6 +11,14 @@ IMAGE_RECORD = Path("/etc/node-static-platform.json")
 LICENSES = Path(__file__).resolve().with_name("licenses")
 ALPINE = re.compile(r"(3\.[0-9]+(?:\.[0-9]+)?)(?:@sha256:[0-9a-f]{64})?")
 MUSL = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)-r[0-9]+")
+# Only exact upstream releases inherit these license and attribution records.
+NPM_NOTICES = {
+    ("eastasianwidth", "0.2.0"): "MIT",
+    ("err-code", "2.0.3"): "MIT",
+    ("imurmurhash", "0.1.4"): "MIT",
+    ("spdx-exceptions", "2.5.0"): "CC-BY-3.0",
+    ("spdx-license-ids", "3.0.23"): "CC0-1.0",
+}
 PACKAGES = ("musl", "musl-dev", "libgcc", "libstdc++", "libstdc++-dev", "gcc")
 
 
@@ -69,13 +77,35 @@ def record_image(alpine, musl):
     print(IMAGE_RECORD.read_text().strip())
 
 
-def notices(record):
+def npm_notices(root):
+    found = set()
+    names = {name for name, _ in NPM_NOTICES}
+    for path in (root / "lib/node_modules/npm").rglob("package.json"):
+        folder = path.parent
+        if folder.parent.name != "node_modules" or folder.name not in names:
+            continue
+        data = read_json(path)
+        name, version = data["name"], data["version"]
+        if name != folder.name:
+            raise ValueError(f"unexpected package in {folder.name}")
+        license_id = NPM_NOTICES.get((name, version))
+        if license_id is None:
+            print(f"::warning::Review the license of the new {name} version before distribution.", file=sys.stderr)
+            continue
+        if data.get("license") != license_id:
+            raise ValueError(f"license changed for {name} {version}")
+        found.add(f"npm-{name}-{version}.txt")
+    return found
+
+
+def notices(record, root):
     musl = record["packages"]["musl"]
     upstream = MUSL.fullmatch(musl)
     if not upstream:
         raise ValueError("invalid recorded musl package")
     files = ["GCC-COPYING.RUNTIME.txt", "GCC-COPYING3.txt",
              f"musl-{upstream[1]}-COPYRIGHT.txt", f"musl-{upstream[1]}-NOTICES.txt"]
+    files.extend(sorted(npm_notices(root)))
     return {name: (LICENSES / name).read_bytes() for name in files}
 
 
@@ -84,7 +114,7 @@ def write_runtime(root):
     (root / "platform.json").write_bytes(IMAGE_RECORD.read_bytes())
     directory = root / "licenses"
     directory.mkdir()
-    for name, data in notices(record).items():
+    for name, data in notices(record, root).items():
         (directory / name).write_bytes(data)
 
 
@@ -92,7 +122,10 @@ def check_runtime(root, expected):
     path = root / "platform.json"
     if not path.is_file() or path.is_symlink() or read_json(path) != expected:
         raise ValueError("missing or inconsistent build platform")
-    for name, data in notices(expected).items():
+    reviewed = notices(expected, root)
+    if any(path.name not in reviewed for path in (root / "licenses").glob("npm-*.txt")):
+        raise ValueError("unexpected npm notice for the installed versions")
+    for name, data in reviewed.items():
         path = root / "licenses" / name
         if path.parent.is_symlink() or path.is_symlink() or not data or path.read_bytes() != data:
             raise ValueError(f"incorrect runtime notice: {name}")
