@@ -11,8 +11,9 @@ unset GH_TOKEN GITHUB_TOKEN GNUPGHOME OUTPUT_ROOT WORK_DIR LOG_DIR OPENSSL_VERSI
 unset WITH_NPM WITHOUT_NPM WITHOUT_COREPACK PUBLISH_GITHUB_REPO SIGN_KEY_ID NOTIFY_WEBHOOK OUTPUT_UID
 mkdir -p "${tmp}/source" "${tmp}/bin"
 
+script_dir="$root/.github/scripts"
 # shellcheck source=.github/scripts/node-build.sh
-source "$root/.github/scripts/node-build.sh"
+source "$script_dir/node-build.sh"
 # shellcheck source=tests/package-fixture.sh
 source "$root/tests/package-fixture.sh"
 log() { printf '%s\n' "$*"; }
