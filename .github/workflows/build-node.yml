@@ -108,6 +108,7 @@ jobs:
           : > "$errors"
           if [[ -n "$NODE_VERSION" ]]; then
             python3 -B .github/scripts/node_policy.py version "$NODE_VERSION" "$MAJOR_INPUT"
+            NODE_VERSION="$(python3 -B .github/scripts/node_policy.py target "$NODE_VERSION")"
             printf '%s %s\n' "$NODE_VERSION" x64 "$NODE_VERSION" arm64 > "$list"
           else
             args=(--majors "$MAJOR_INPUT" --repo "$GITHUB_REPOSITORY" --arch all --repair-list "$repairs" --error-list "$errors")
@@ -178,14 +179,15 @@ jobs:
             x64:x86_64|arm64:aarch64) echo "Native $TARGET_ARCH runner: $(uname -m)" ;;
             *) echo "Cannot build $TARGET_ARCH natively on $(uname -m)" >&2; exit 1 ;;
           esac
-          python3 -B .github/scripts/node_policy.py version "$NODE_VERSION"
+          upstream="$(python3 -B .github/scripts/node_policy.py source "$NODE_VERSION")"
           data="${RUNNER_TEMP:?}/node-data"
           mkdir -p "$data"
           # Drop release credentials before any docker process is started.
           unset GH_TOKEN GITHUB_TOKEN
           docker build -t node-static-build-service .
           docker run --rm \
-            -e NODE_VERSION \
+            -e NODE_VERSION="$upstream" \
+            -e NODE_PACKAGE_VERSION="$NODE_VERSION" \
             -e BUILDER_REVISION="$GITHUB_SHA" \
             -e WITHOUT_NPM=0 \
             -e WITHOUT_COREPACK=0 \
@@ -217,6 +219,8 @@ jobs:
           set -euo pipefail
           cd "$STAGE"
           package="node-${NODE_VERSION}-linux-${TARGET_ARCH}"
+          export NODE_PACKAGE_VERSION="$NODE_VERSION"
+          NODE_VERSION="$(python3 -B "$GITHUB_WORKSPACE/.github/scripts/node_policy.py" source "$NODE_VERSION")"
           sha256sum -c "${package}.tar.xz.sha256"
           smoke="$(mktemp -d)"
           tar -xJf "${package}.tar.xz" -C "$smoke"

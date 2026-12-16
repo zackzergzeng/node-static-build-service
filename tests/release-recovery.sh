@@ -311,3 +311,25 @@ done
 NODE_VERSION="$other" REPAIR=true GITHUB_OUTPUT="$tmp/other" bash publish.sh
 [[ ! -s "$tmp/other" ]]
 echo "ok  identical tested bytes can resume signing while completed repairs never request a signature"
+
+# Replay both native targets of one approved rebuild through the real Actions
+# shell steps. The original package and its sidecars are separate assets.
+revision="$version-r2"
+policy=.github/scripts/release-policy.json
+jq --arg node "$version" '.rebuilds = {($node): 2}' "$policy" > "$tmp/policy"
+mv "$tmp/policy" "$policy"
+printf '200\n' > "$RELEASE_FIXTURE_DIR/node-$revision.http"
+printf '{"assets":[]}\n' > "$RELEASE_FIXTURE_DIR/node-$revision.json"
+old="$(sha256sum < "$files/$archive")"
+run_decide > "$tmp/plan.log" 2>&1
+for platform in x64 arm64; do
+  grep -Fq "{\"version\":\"$revision\",\"arch\":\"$platform\"}" "$tmp/plan"
+  pack_asset dist "$revision" 'revised platform' "$platform"
+  file="node-$revision-linux-$platform.tar.xz"
+  NODE_VERSION="$revision" TARGET_ARCH="$platform" GITHUB_OUTPUT="$tmp/$platform" bash publish.sh
+  [[ "$(cat "$tmp/$platform")" == "sha256=$(sha256sum < "dist/$file" | cut -d' ' -f1)" ]]
+  cmp "dist/$file" "$files/$file"
+done
+NODE_VERSION="$version" GITHUB_OUTPUT="$tmp/blocked" must_fail bash publish.sh
+[[ "$(sha256sum < "$files/$archive")" == "$old" && ! -s "$tmp/blocked" ]]
+echo "ok  approved rebuilds authorize two new archives while protecting the previous release"

@@ -42,6 +42,23 @@ class InventoryTests(unittest.TestCase):
         with path.open(*args, **kwargs) as stream:
             return stream.read()
 
+    def test_package_revision_preserves_upstream_and_distinguishes_spdx(self):
+        info = package.read_json(self.root / "build-info.json")
+        info["package_version"] = "v24.0.0-r2"
+        deps = package.read_json(self.root / "dependencies.json")
+        sbom = package.spdx(info, deps)
+        product, source = sbom["packages"][:2]
+        self.assertEqual(product["name"], "node-v24.0.0-r2-linux-x64")
+        self.assertEqual(product["versionInfo"], "24.0.0-r2")
+        self.assertEqual(source["versionInfo"], "24.0.0")
+        self.assertTrue(source["downloadLocation"].endswith("/v24.0.0/node-v24.0.0.tar.gz"))
+        (self.root / "build-info.json").write_text(json.dumps(info))
+        (self.root / "sbom.spdx.json").write_text(json.dumps(sbom))
+        with self.assertRaisesRegex(ValueError, "incorrect package revision"):
+            package.check(*self.args)
+        with patch.dict(package.os.environ, NODE_PACKAGE_VERSION="v24.0.0-r2"):
+            package.check(*self.args)
+
     def test_records_include_only_installed_packages_and_separate_source_inputs(self):
         package.check(*self.args)
         info = package.read_json(self.root / "build-info.json")

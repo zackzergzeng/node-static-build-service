@@ -431,6 +431,18 @@ Keep the static `major` dropdown in [build-node.yml](.github/workflows/build-nod
 in the same order as `tracked_majors`. CI checks this list and rejects invalid
 policies. Self-hosted `NODE_MAJOR` and custom dependency files remain independent.
 
+To replace a statically linked library in an already published build, review
+the new image and library pins first. For a source version still at the head
+of its tracked line, change `"rebuilds": {}` to e.g. `"rebuilds": {"v24.24.0": 2}`
+in the policy. Keep all previous entries. Increment a revision by one per PR.
+Test the exact upstream version as an artifact, then run the default branch
+with that major and an empty `node_version`, or wait for the daily run.
+The release tag becomes `node-v24.24.0-r2`. Use `v24.24.0-r2` in download paths,
+file names and signing recovery. The upstream source, `node --version` and
+Node.js release notes still refer to `v24.24.0`. Verify both architectures and
+redeploy the new binaries. Older revisions remain verifiable and cannot be
+signed again. A new upstream patch starts at its ordinary unsuffixed tag.
+
 Pull requests from a branch of the same public repository compile
 `v26.13.1` for both architectures when the PR changes the image, build scripts, or
 hosted build workflow. This run uploads each tested package as an artifact.

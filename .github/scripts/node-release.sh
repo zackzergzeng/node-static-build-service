@@ -42,7 +42,7 @@ usage() {
 Usage:
   node-release.sh plan --repo owner/name [--majors all|LIST] [--index FILE] [--build-only]
                        [--arch x64|arm64|all] [--repair-list FILE] [--error-list FILE]
-  node-release.sh publish --repo owner/name --version vX.Y.Z --assets-dir DIR
+  node-release.sh publish --repo owner/name --version vX.Y.Z[-rN] --assets-dir DIR
                           [--arch x64|arm64] [--self-hosted --notes-file FILE]
                           [--signing-output FILE]
 
@@ -296,9 +296,18 @@ gh_cmd() {
 write_notes() {
   local dest="$1"
   local version="$2"
-  local repo_name="$3"
+  local repo_name="$3" upstream="${2%-r*}" previous revision
+  local rebuild=""
+  if [[ "$version" != "$upstream" ]]; then
+    revision="${version##*-r}"
+    previous="$upstream"
+    if (( revision > 2 )); then previous+="-r$((revision - 1))"; fi
+    rebuild="Package revision r$revision supersedes [node-$previous](https://github.com/$repo_name/releases/tag/node-$previous).
+The upstream Node.js version remains $upstream. Replace the installed binary to pick up static runtime changes.
+See build-info.json in each archive for the exact build environment."
+  fi
   cat > "$dest" <<NOTES
-This is an unofficial community build of Node.js ${version}, produced by
+This is an unofficial community build of Node.js ${upstream}, produced by
 [node-static-build-service](https://github.com/${repo_name}).
 
 It is **not affiliated with, endorsed by, or sponsored by** the OpenJS
@@ -316,7 +325,10 @@ The tag node-${version} is a Node.js build. It is separate from
 node-static-build-service project tags such as 0.1.0, and this release is
 not marked Latest.
 
-Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${version}
+${rebuild}
+
+Official Node.js release notes: https://github.com/nodejs/node/releases/tag/${upstream}
+Bundled npm sources: https://github.com/nodejs/node/tree/${upstream}/deps/npm
 
 The archive includes the Node.js LICENSE, npm's LICENSE.npm, and a NOTICE.
 A .manifest.json asset records distribution=full and the archive SHA-256.
@@ -351,14 +363,15 @@ NOTES
 
 create_release() {
   local version="$1"
-  local notes="$notes_file"
+  local notes="$notes_file" suffix=""
+  if [[ "$version" == *-r* ]]; then suffix=" ${version##*-}"; fi
   if [[ -z "$notes" ]]; then
     notes="${tmp}/release-notes.md"
     write_notes "$notes" "$version" "$repo"
   fi
   if ! gh_cmd release create "$tag" \
     --repo "$repo" \
-    --title "Node.js ${version} static (unofficial build)" \
+    --title "Node.js ${version%-r*} static${suffix} (unofficial build)" \
     --notes-file "$notes" \
     --latest=false >&2; then
     load_release "$tag"
@@ -471,6 +484,7 @@ cmd_plan() {
       continue
     fi
     python3 -B "$script_dir/node_policy.py" version "$version" "$major"
+    version="$(python3 -B "$script_dir/node_policy.py" target "$version")"
 
     for arch in "${arches[@]}"; do
       item="$version"
@@ -532,12 +546,13 @@ cmd_publish() {
   done
   if [[ "$self_hosted" == 0 ]]; then
     require_public deny
-    python3 -B "$script_dir/node_policy.py" version "$version"
+    python3 -B "$script_dir/node_policy.py" source "$version" >/dev/null
+  elif [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    die "unexpected version: ${version}"
   elif [[ -n "$signing_output" ]]; then
     die "--signing-output is reserved for hosted releases"
   fi
   validate_repo
-  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "unexpected version: ${version}"
   [[ "$arch" == x64 || "$arch" == arm64 ]] || die "unexpected architecture: ${arch}"
   [[ -d "$assets_dir" ]] || die "assets directory not found: ${assets_dir}"
   [[ -z "$notes_file" || -s "$notes_file" ]] || die "release notes not found: ${notes_file}"

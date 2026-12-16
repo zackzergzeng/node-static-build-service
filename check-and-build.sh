@@ -342,12 +342,18 @@ else
 fi
 
 distribution_scope="$(distribution_scope)"
+if [[ -n "${NODE_PACKAGE_VERSION:-}" ]]; then
+  [[ "$distribution_scope" == canonical && -z "$deps_plan" && -n "$NODE_VERSION" ]] ||
+    die "NODE_PACKAGE_VERSION requires a pinned full build"
+  upstream="$(python3 -B "$script_dir/node_policy.py" source "$NODE_PACKAGE_VERSION")"
+  [[ "$upstream" == "$version" ]] || die "package version does not match the source"
+fi
 local_options="WITHOUT_NPM=${WITHOUT_NPM} WITHOUT_COREPACK=${WITHOUT_COREPACK}"
 if [[ -n "$deps_plan" ]]; then
   profile="$(printf '%s' "$deps_plan" | sha256sum | cut -c1-16)"
   name="node-${version}-linux-${ARCH}-custom-${profile}"
 elif [[ "${distribution_scope}" == "canonical" ]]; then
-  name="node-${version}-linux-${ARCH}"
+  name="node-${NODE_PACKAGE_VERSION:-$version}-linux-${ARCH}"
 else
   name="node-${version}-linux-${ARCH}-local"
 fi

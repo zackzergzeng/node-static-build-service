@@ -170,6 +170,22 @@ class SigningTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             signing.verify_gpg(self.release.archive, self.release.signature)
 
+    def test_new_revision_is_the_only_signable_target_and_has_no_legacy_exception(self):
+        signing.policy.return_value = Policy({**json.loads(FIXTURE.read_bytes()), "rebuilds": {VERSION: 2}})
+        previous = signing.Release(REPO, VERSION, self.hash)
+        with self.assertRaisesRegex(ValueError, "verify-only"):
+            previous.prepare()
+        current = signing.Release(REPO, VERSION + "-r2", self.hash)
+        self.assertTrue(current.can_sign)
+        self.assertEqual(current.tag, f"node-{VERSION}-r2")
+        self.assertNotIn(current.archive.name, signing.LEGACY_X64)
+        with patch.object(sys, "argv", ["sign-node.py", "verify-all", current.archive.name]), \
+                patch.object(signing, "verify_download") as verify:
+            signing.main()
+            verify.assert_called_once_with(signing.REPOSITORY, current.archive.absolute(), provenance=True)
+        with self.assertRaisesRegex(ValueError, "invalid Node version"):
+            signing.Release(REPO, VERSION + "-r3", self.hash)
+
     def test_publish_retry_and_resume_from_signature(self):
         self.attest()
         before = self.files.copy()
