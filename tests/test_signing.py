@@ -18,9 +18,11 @@ spec = importlib.util.spec_from_file_location("sign_node", script)
 signing = importlib.util.module_from_spec(spec)
 with patch.object(sys, "path", [str(script.parent), *sys.path]):
     spec.loader.exec_module(signing)
+    from node_policy import Policy
 
 REPO = "example/node-static-build-service"
 VERSION = "v24.24.0"
+FIXTURE = Path(__file__).resolve().parent / "fixtures/node-workflow/release-policy.json"
 
 
 class SigningTests(unittest.TestCase):
@@ -28,6 +30,7 @@ class SigningTests(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(contextlib.chdir(directory))
         self.enterContext(patch.dict(os.environ, {"GITHUB_OUTPUT": "outputs"}))
+        self.enterContext(patch.object(signing, "policy", return_value=Policy(json.loads(FIXTURE.read_bytes()))))
         self.enterContext(patch.object(signing, "gh", side_effect=self.github))
         self.files = {}
         self.uploads = []
@@ -205,7 +208,17 @@ class SigningTests(unittest.TestCase):
             return json.loads(self.github("api", f"repos/{REPO}/releases/tags/node-{VERSION}"))
 
         good = snapshot()
+        signing.policy.return_value = Policy({"tracked_majors": [28], "verify_only_majors": [24],
+                                              "regression_version": "v28.0.0"})
         signing.audit_package(REPO, good, "x64")
+        with patch.object(sys, "argv", ["sign-node.py", "verify-all", str(self.release.archive)]), \
+                patch.object(signing, "REPOSITORY", REPO):
+            signing.main()
+        retired = signing.Release(REPO, VERSION, self.hash)
+        with self.assertRaisesRegex(ValueError, "verify-only"):
+            retired.prepare()
+        with self.assertRaisesRegex(ValueError, "verify-only"):
+            retired.publish(None)
         for path in self.release.inputs + self.release.outputs:
             with self.subTest(name=path.name), patch.dict(self.files):
                 del self.files[path.name]

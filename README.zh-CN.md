@@ -355,6 +355,13 @@ Node.js 官方源码的签名由构建阶段另行验证。
 分别检查 Linux x64 和 ARM64，只编译缺少的架构，发布到同一个 `node-vX.Y.Z` Release。已发布且校验完整的包
 会跳过。定时任务跟踪各主版本的最新版本，不回填历史补丁版本。
 
+托管版本由 [release-policy.json](.github/scripts/release-policy.json) 管理。
+托管构建、发布和签名只接受 `tracked_majors` 中的主版本。
+停更时将对应主版本移到 `verify_only_majors`，历史包仍可通过日常审计、`verify` 和
+`verify-all` 验签。`regression_version` 必须是跟踪范围内的完整稳定版本号。
+GitHub 的手动运行菜单是静态配置，需要同步修改 [build-node.yml](.github/workflows/build-node.yml)
+中的 `major` 选项。CI 会核对顺序和内容。自托管的 `NODE_MAJOR` 和定制依赖 JSON 独立生效。
+
 同一公开仓库内的 PR 如果改到了镜像、构建脚本或托管构建工作流，会为两种架构
 完整编译固定版本 `v26.13.1`。编译作业只有仓库读权限，解压并验证成品后上传
 Actions artifact，发布作业会跳过。
@@ -380,6 +387,11 @@ Alpine 容器编译静态 `node`，打包内置 npm、npx 及许可证。执行�
 SHA-256，解压后核对 `process.arch`，运行包里的 `node`、`npm`、`npx`，并检查
 ELF 是否包含动态解释器或依赖的共享库。压缩包、校验文件及 manifest 作为
 Actions artifact 保留 7 天，失败编译日志同样保留 7 天。正式发布的文件可在对应版本的 Release 下载。
+
+`main` 上的固定版本验证与定时发布分别排队，有空闲执行器即可并行。
+Actions 摘要分别记录首次排队、等待执行器、构建、验收、上传临时产物和发布的耗时。
+每个编译作业另列源码准备、编译安装和打包校验的耗时。重试时 GitHub 沿用原始创建时间，
+因此跳过首次排队统计。统计失败不影响构建或发布。
 
 每个版本的每种架构有独立的编译作业，超时为 300 分钟，只有仓库读权限。
 [发布工作流](.github/workflows/publish-node.yml)按顺序向同一标签上传两种架构的包，

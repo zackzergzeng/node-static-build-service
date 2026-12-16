@@ -505,7 +505,7 @@ ossl_sha=""
 source_dir="${WORK_DIR}/node-${version}"
 staging="${OUTPUT_ROOT}/.staging-${name}"
 build_log="${LOG_DIR}/build-${name}.log"
-start_epoch="$(date +%s)"
+start_seconds=$SECONDS
 
 cleanup_failed() {
   rm -rf "${staging}" "${source_dir}" "${WORK_DIR}"/gnupg-home.*
@@ -545,7 +545,9 @@ fi
 rm -rf "${staging}"
 runtime_openssl=""
 npm_version=""
+compile_start=$SECONDS
 compile_node
+package_start=$SECONDS
 prune_output
 cd "${WORK_DIR}"
 
@@ -568,11 +570,12 @@ mv "${staging}" "${final_dir}"
 log "built: ${final_dir}/bin/node (${version}, OpenSSL ${runtime_openssl}${npm_version:+, npm ${npm_version}}, ${ARCH})"
 
 pack_output
+log "Build timing: source=$((compile_start - start_seconds))s compile=$((package_start - compile_start))s package=$((SECONDS - package_start))s"
 trap flush_log EXIT
 
 # --- Clean up ---------------------------------------------------------------
 cleanup_sources
 
 set_output_owner
-elapsed=$(( $(date +%s) - start_epoch ))
+elapsed=$((SECONDS - start_seconds))
 log "SUCCESS: ${name} in $(( elapsed / 60 )) min"

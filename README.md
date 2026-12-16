@@ -422,6 +422,15 @@ Linux x64 and ARM64 are checked separately. Missing packages are published
 under the same `node-vX.Y.Z` tag. The daily check follows the
 latest version of each major and does not backfill every historical patch.
 
+Edit [release-policy.json](.github/scripts/release-policy.json) to change
+hosted versions. Only `tracked_majors` can be built, published or signed
+by the hosted workflow. To retire a line, move it to `verify_only_majors`
+so release audits and both download verification commands keep working.
+Set `regression_version` to an exact stable release in a tracked line.
+Keep the static `major` dropdown in [build-node.yml](.github/workflows/build-node.yml)
+in the same order as `tracked_majors`. CI checks this list and rejects invalid
+policies. Self-hosted `NODE_MAJOR` and custom dependency files remain independent.
+
 Pull requests from a branch of the same public repository compile
 `v26.13.1` for both architectures when the PR changes the image, build scripts, or
 hosted build workflow. This run uploads each tested package as an artifact.
@@ -451,6 +460,13 @@ the ELF binary for a dynamic interpreter and shared libraries. The Actions
 artifact contains the archive, its checksum and manifest, and is retained
 for seven days. Failure logs use the same retention period.
 Published files remain available under the versioned Release.
+
+An exact-version verification on `main` can run alongside the scheduled
+release check when runners are available. The Actions summary separates
+initial queue time, runner wait, build, smoke test, artifact upload and
+publication. The compile summary breaks down source preparation, compilation
+and packaging. Retries omit the initial wait because GitHub keeps the
+original run creation time. Timing data is optional.
 
 Each version and architecture compiles in a separate read-only job with a
 300-minute timeout. The [publication workflow](.github/workflows/publish-node.yml)

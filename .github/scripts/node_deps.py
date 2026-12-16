@@ -11,7 +11,7 @@ import sys
 import tempfile
 import tomllib
 
-from node_metadata import sha256
+from node_metadata import read_json, sha256
 from node_sources import POSTJECT, install
 
 
@@ -63,18 +63,6 @@ VERSION = r"[0-9]+(?:\.[0-9]+){1,3}(?:[-+][0-9A-Za-z._+-]+)?"
 def require(test, message):
     if not test:
         raise ValueError(message)
-
-
-def unique(pairs):
-    result = {}
-    for key, value in pairs:
-        require(key not in result, f"duplicate key: {key}")
-        result[key] = value
-    return result
-
-
-def read_json(path):
-    return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
 def check_node(value):
