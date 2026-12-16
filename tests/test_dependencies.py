@@ -311,6 +311,7 @@ class BuilderTests(unittest.TestCase):
         fake.chmod(0o755)
         self.env = dict(PATH=f"{fake.parent}:{os.environ['PATH']}", HOME=str(self.root),
                         DATA_DIR=str(self.data), NODE_VERSION="v22.1.2", NODE_DIST_URL=self.dist.as_uri(),
+                        MIN_WORK_MIB="1", MIN_OUTPUT_MIB="1",
                         WITHOUT_NPM="1", GH_LOG=str(self.gh_log),
                         SKIP_GPG_VERIFY="1")
         self.fixture("v22.1.2", "1.51.0")
@@ -452,7 +453,8 @@ int main(int argc, char **argv) {
         self.run_builder("--check-package-layout", package, "--config", self.config)
         first_bytes = deps.sha256(first)
         self.config.write_text(json.dumps({"dependencies": {"libuv": self.spec}, "node": "22.1.2"}, indent=4))
-        cached = self.run_builder(NODE_DEPS_FILE=str(self.config))
+        cached = self.run_builder(NODE_DEPS_FILE=str(self.config), MIN_WORK_MIB="999999999",
+                                  MIN_OUTPUT_MIB="999999999")
         self.assertIn("already built:", cached.stdout)
         self.assertEqual(len(list(output.glob("*.tar.xz"))), 1)
         self.config.write_text(json.dumps({"dependencies": {"uv": "1.51.0"}, "node": "v22.1.2"}))

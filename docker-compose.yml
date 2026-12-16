@@ -32,6 +32,11 @@ services:
       CRON_SCHEDULE: "15 4 * * *"
       RUN_ON_START: "0"
       # JOBS: "4"
+      # MIN_WORK_MIB: "5120"
+      # MIN_OUTPUT_MIB: "512"
+      # CHECK_LOG_MAX_MIB: "10"
+      # CHECK_LOG_BACKUPS: "5"
+      # BUILD_LOG_RETENTION_DAYS: "30"
       # For notifications, signing or publishing run release.sh on the host.
       # Keep GitHub tokens, webhook URLs and keyrings out of this service.
     volumes:

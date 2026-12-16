@@ -31,6 +31,7 @@ jobs:
           bash tests/offline-build-workflow.sh
           bash tests/release-recovery.sh
           bash tests/build-options.sh
+          python3 -B tests/test_storage.py
           bash tests/release-host.sh
           python3 -B tests/test_policy.py
           bash tests/protect-main.sh
@@ -67,9 +68,12 @@ jobs:
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e DATA_DIR=/tmp/data -v "$PWD/tests:/verify/tests:ro" \
             node-static-build-service bash /verify/tests/self-hosted.sh /usr/local/bin/check-and-build.sh
-      - name: Test custom dependency builds offline
+      - name: Test storage and custom dependency builds offline
         run: |
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e DATA_DIR=/tmp/data -v "$PWD/tests:/verify/tests:ro" \
             -v "$PWD/dependencies.example.json:/verify/dependencies.example.json:ro" \
-            node-static-build-service python3 -B /verify/tests/test_dependencies.py
+            node-static-build-service bash -ec '
+              python3 -B /verify/tests/test_storage.py
+              python3 -B /verify/tests/test_dependencies.py
+            '

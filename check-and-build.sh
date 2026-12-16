@@ -28,7 +28,9 @@ usage() {
   cat <<'USAGE'
 Usage: check-and-build.sh [--config FILE] [--check]
        check-and-build.sh --list-deps
+       check-and-build.sh --preview-logs
 
+  --preview-logs   Show the next log rotation and expiration without writing.
   --list-deps      Print a JSON configuration from verified Node sources.
   --config FILE    Build a local custom archive with pinned dependencies.
   --check          Verify the Node release without compiling. With a config,
@@ -42,6 +44,12 @@ Environment:
   DATA_DIR=/data           Root of output/, work/ and logs/.
   OUTPUT_ROOT, WORK_DIR, LOG_DIR
                            Override those three directories individually.
+  MIN_WORK_MIB=5120        Free space for a build before custom dependency costs.
+  MIN_OUTPUT_MIB=512       Free space for staging and packing.
+  CHECK_LOG_MAX_MIB=10     Rotate the check log at startup. 0 disables rotation.
+  CHECK_LOG_BACKUPS=5      Number of rotated check logs to retain (at least 1).
+  BUILD_LOG_RETENTION_DAYS=30
+                           Expire old compiler logs. 0 disables expiration.
   JOBS                     make -j value. Default: CPU count, capped at one
                            job per 2 GiB of memory.
   WITHOUT_NPM=0            Default installs Node's bundled npm and npx.
@@ -68,6 +76,7 @@ USAGE
 
 CHECK_ONLY=0
 LIST_DEPS=0
+PREVIEW_LOGS=0
 NODE_DEPS_FILE="${NODE_DEPS_FILE:-}"
 config_arg=""
 SELECT_CONFIGURE_ARGS=0
@@ -85,6 +94,7 @@ while (( $# )); do
     shift
     ;;
   --list-deps) LIST_DEPS=1 ;;
+  --preview-logs) PREVIEW_LOGS=1 ;;
   --check) CHECK_ONLY=1 ;;
   --select-configure-args) SELECT_CONFIGURE_ARGS=1 ;;
   --print-distribution) PRINT_DISTRIBUTION=1 ;;
@@ -99,7 +109,7 @@ while (( $# )); do
   shift
 done
 NODE_DEPS_FILE="${config_arg:-$NODE_DEPS_FILE}"
-if (( LIST_DEPS + CHECK_ONLY + SELECT_CONFIGURE_ARGS + PRINT_DISTRIBUTION + CHECK_PACKAGE_LAYOUT > 1 )); then
+if (( PREVIEW_LOGS + LIST_DEPS + CHECK_ONLY + SELECT_CONFIGURE_ARGS + PRINT_DISTRIBUTION + CHECK_PACKAGE_LAYOUT > 1 )); then
   usage >&2
   exit 2
 fi
@@ -150,6 +160,36 @@ deps_tool() {
   python3 -B "$script_dir/node_deps.py" "$@"
 }
 
+check_space() {
+  python3 -B "$script_dir/node_storage.py" space "$WORK_DIR" "$OUTPUT_ROOT" "$1" "$version" <<< "$deps_plan"
+}
+
+maintain_logs() {
+  [[ ! -L "$LOG_DIR" ]] || die "refusing a symlink for LOG_DIR: $LOG_DIR"
+  exec 8<"$LOG_DIR"
+  if flock -n 8; then
+    python3 -B "$script_dir/node_storage.py" logs "$LOG_DIR" "$PREVIEW_LOGS"
+  else
+    echo "Skipping log maintenance while another job uses $LOG_DIR" >&2
+  fi
+}
+
+check_log_path() {
+  [[ ! -L "$1" && ( ! -e "$1" || ( -f "$1" && -w "$1" && "$(stat -c %h "$1")" == 1 ) ) ]] ||
+    die "unsafe or unwritable log file: $1"
+}
+
+if [[ "$PREVIEW_LOGS" == 1 ]]; then
+  [[ -z "$config_arg" ]] || die "--preview-logs does not take --config"
+  if [[ -d "$LOG_DIR" ]]; then
+    echo "Log maintenance preview for $LOG_DIR. No files will change."
+    maintain_logs
+  else
+    echo "No log directory at $LOG_DIR"
+  fi
+  exit 0
+fi
+
 # Read once. The same normalized plan determines the cache key and the build.
 deps_plan=""
 if [[ -n "$NODE_DEPS_FILE" ]]; then
@@ -184,6 +224,10 @@ if [[ "${CHECK_PACKAGE_LAYOUT}" -eq 1 ]]; then
 fi
 
 mkdir -p "${OUTPUT_ROOT}" "${WORK_DIR}" "${LOG_DIR}"
+maintain_logs >&2
+# Keep a shared lock until all writers exit, including the final tee flush.
+flock -s 8
+check_log_path "$LOG_DIR/check-and-build.log"
 
 # Keep the exported JSON separate from diagnostics and the persistent log.
 if [[ "$LIST_DEPS" == 1 ]]; then
@@ -435,6 +479,7 @@ if [[ "$LIST_DEPS" == 0 && "$CHECK_ONLY" == 0 ]] && cache_matches_options; then
     if [[ -n "$cached_hash" ]]; then
       write_missing_sidecars "$cached_hash"
     else
+      check_space repack
       pack_output
     fi
   fi
@@ -443,8 +488,12 @@ if [[ "$LIST_DEPS" == 0 && "$CHECK_ONLY" == 0 ]] && cache_matches_options; then
 fi
 
 if [[ "$LIST_DEPS" == 0 && "$CHECK_ONLY" == 0 ]]; then
+  check_space build
+  check_log_path "$LOG_DIR/build-$name.log"
   [[ -f /etc/alpine-release ]] || die "the build must run inside Alpine Linux (the service image)"
   check_build_tools
+else
+  check_space sources
 fi
 command -v gpg >/dev/null 2>&1 || [[ "${SKIP_GPG_VERIFY}" == "1" ]] || die "gpg is required"
 JOBS="${JOBS:-$(default_jobs)}"

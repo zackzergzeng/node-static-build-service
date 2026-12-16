@@ -97,9 +97,40 @@ docker run --rm -v "$PWD/data:/data" node-static-build-service check-and-build.s
 
 # Logs
 docker logs -f node-static-build
-tail -f data/logs/check-and-build.log
+tail -F data/logs/check-and-build.log
 tail -f data/logs/build-node-v24.22.3-linux-x64.log
 ```
+
+## Self-hosted disk and log limits
+
+Preview the next rotation and expiration before starting a new image with your
+data. Use the same environment settings as the service.
+
+```sh
+docker run --rm --network none -v "$PWD/data:/data:ro" \
+  node-static-build-service check-and-build.sh --preview-logs
+```
+
+| Variable | Default | What it controls |
+| --- | ---: | --- |
+| `MIN_WORK_MIB` | 5120 | Space for downloads, source extraction and compilation |
+| `MIN_OUTPUT_MIB` | 512 | Space for the install tree and temporary archive |
+| `CHECK_LOG_MAX_MIB` | 10 | Rotate `check-and-build.log` on the next invocation at or above this size |
+| `CHECK_LOG_BACKUPS` | 5 | Number of timestamped backups kept, minimum 1 |
+| `BUILD_LOG_RETENTION_DAYS` | 30 | Expire older per-build compiler logs by modification time |
+
+The check estimates free space at startup. The builder combines both
+budgets on one filesystem. Custom builds add 512 MiB for dependency staging
+and 256 MiB per additional distinct Node source archive. Source-only operations
+cap the base work estimate at 1536 MiB. Repacking checks only output space.
+A complete cache hit and a plain `--check` skip both budgets. Set a space
+limit to `0` to disable that check.
+
+Normal checks and builds maintain only service logs, skipping locked files,
+links and concurrent writers. Set `CHECK_LOG_MAX_MIB=0` to disable rotation and
+backup pruning or `BUILD_LOG_RETENTION_DAYS=0` to keep compiler logs.
+Maintenance leaves outputs, sources and configuration alone. Configure Docker's
+own container log retention separately.
 
 ## Custom dependency versions
 

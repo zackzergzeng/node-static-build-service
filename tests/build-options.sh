@@ -128,11 +128,16 @@ if bash "$build" > "$tmp/signed-no-metadata" 2>&1; then exit 1; fi
 grep -Fq 'missing metadata for signed archive' "$tmp/signed-no-metadata"
 [[ -s "$archive.asc" && "$(<"$archive")" == 'old archive' ]]
 rm "$archive.asc"
-bash "$build" > "${tmp}/cache-run"
+if MIN_OUTPUT_MIB=999999999 bash "$build" > "$tmp/repack" 2>&1; then exit 1; fi
+grep -Fq 'insufficient space for repack' "$tmp/repack"
+[[ "$(<"$archive")" == 'old archive' ]]
+MIN_WORK_MIB=999999999 bash "$build" > "${tmp}/cache-run"
 [[ ! -e "${archive}.asc" ]]
 (cd "${DATA_DIR}/output" && sha256sum -c "${name}.tar.xz.sha256")
 sha="$(awk '{print $1}' "${archive}.sha256")"
 jq -e --arg sha "$sha" '.distribution == "full" and .sha256 == $sha' "${archive}.manifest.json" >/dev/null
+MIN_WORK_MIB=999999999 MIN_OUTPUT_MIB=999999999 bash "$build" > "$tmp/cache-hit"
+grep -Fq 'already built' "$tmp/cache-hit"
 echo 'ok  missing metadata preserves a signed original and allows repacking unsigned caches'
 
 for sidecar in manifest.json sha256; do
