@@ -357,6 +357,7 @@ jobs:
           case "$status" in
             0) echo "Checked the current Alpine and musl pins." ;;
             2) echo "::warning::Review the updated platform pins in the run summary before rebuilding." ;;
+            3) echo "::warning::Alpine repository support has ended. See the platform review in the summary." ;;
             *) echo "::warning::Alpine update information unavailable. Check the indexes manually." ;;
           esac
       - name: Report targets excluded during planning

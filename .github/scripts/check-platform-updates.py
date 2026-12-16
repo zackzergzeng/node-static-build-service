@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only Alpine platform review. Never edits pins or installs packages."""
 import argparse
+from datetime import date, datetime, timezone
 import gzip
 import hashlib
 import io
@@ -90,6 +91,28 @@ def security_fixes(series, data):
             for version in sorted(entries[0], key=version_key)}
 
 
+def lifecycle(data, requested, today):
+    """Alpine's community support window is shorter than the main branch's."""
+    latest = data["latest_stable"].removeprefix("v")
+    series = requested or latest
+    if not all(re.fullmatch(r"3\.[0-9]+", item) for item in (latest, series)):
+        raise ValueError("expected a stable Alpine branch")
+    branches = [r for r in data["release_branches"] if r["rel_branch"] == "v" + series]
+    if len(branches) != 1:
+        raise ValueError("unknown or ambiguous Alpine branch")
+    branch = branches[0]
+    dates = {repo["name"]: date.fromisoformat(repo.get("eol_date") or branch["eol_date"])
+             for repo in branch["repos"] if repo["name"] in ("main", "community")}
+    expired = []
+    for name in ("main", "community"):
+        print(f"Alpine {series} {name} support ends {dates[name]}")
+        if today >= dates[name]:
+            expired.append(name)
+    if expired:
+        print(f"Support ended for {', '.join(expired)}. Review the current stable branch {latest}.")
+    return series, expired
+
+
 def review(current, requested=None):
     alpine, musl = current
     branch = ".".join(alpine.partition("@")[0].split(".")[:2])
@@ -123,16 +146,23 @@ def review(current, requested=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--alpine", help="candidate branch, e.g. 3.24 (defaults to the pinned branch)")
-    parser.add_argument("--check", action="store_true", help="exit 2 if the candidate differs from the Dockerfile pins")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--alpine", help="candidate branch, e.g. 3.25 (defaults to the pinned branch)")
+    group.add_argument("--latest", action="store_true", help="review the latest stable branch without changing any pins")
+    parser.add_argument("--check", action="store_true", help="exit 2 for different pins or 3 for expired support")
     args = parser.parse_args()
-    changed = review(platform.dockerfile_pins(DOCKERFILE), args.alpine)
+    current = platform.dockerfile_pins(DOCKERFILE)
+    branch = ".".join(current[0].partition("@")[0].split(".")[:2])
+    requested = None if args.latest else args.alpine or branch
+    data = json.loads(fetch("https://alpinelinux.org/releases.json"))
+    series, expired = lifecycle(data, requested, datetime.now(timezone.utc).date())
+    changed = review(current, series)
     if changed:
         print("Candidate differs. Review the pins and licenses, then rebuild and verify both architectures.")
-        if args.check:
-            sys.exit(2)
     else:
         print("Dockerfile pins match these indexes. This check covers musl records only.")
+    if args.check and (expired or changed):
+        sys.exit(3 if expired else 2)
 
 
 if __name__ == "__main__":

@@ -63,6 +63,22 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.review(self.current)
 
+    def test_community_can_expire_before_main_and_latest_is_read_only(self):
+        data = {"latest_stable": "v3.25", "release_branches": [
+            {"rel_branch": "v3.22", "eol_date": "2027-05-01",
+             "repos": [{"name": "main"}, {"name": "community", "eol_date": "2025-11-01"}]},
+            {"rel_branch": "v3.25", "eol_date": "2028-11-01",
+             "repos": [{"name": "main"}, {"name": "community", "eol_date": "2027-05-01"}]}]}
+        today = report.date(2026, 12, 16)
+        self.assertEqual(report.lifecycle(data, None, today), ("3.25", []))
+        self.assertEqual(report.lifecycle(data, "3.22", today), ("3.22", ["community"]))
+        self.assertEqual(report.lifecycle(data, "3.22", report.date(2027, 5, 1)),
+                         ("3.22", ["main", "community"]))
+        with self.assertRaisesRegex(ValueError, "unknown"):
+            report.lifecycle(data, "3.21", today)
+        with self.assertRaisesRegex(ValueError, "stable Alpine"):
+            report.lifecycle(data, "edge", today)
+
     def test_incomplete_image_or_untrusted_series(self):
         with self.assertRaisesRegex(ValueError, "stable Alpine"):
             report.review(self.current, "3.22/other")

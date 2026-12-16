@@ -64,16 +64,19 @@ docker exec node-static-build cat /etc/node-static-platform.json
 
 ```sh
 python3 -B .github/scripts/check-platform-updates.py --check
-python3 -B .github/scripts/check-platform-updates.py --alpine 3.24
+python3 -B .github/scripts/check-platform-updates.py --latest
+python3 -B .github/scripts/check-platform-updates.py --alpine 3.25
 ```
 
 报告核对多架构镜像索引、两套 APK 索引，以及 [Alpine SecDB](https://secdb.alpinelinux.org/)
-对应分支的 musl 修复记录。`--check` 返回 2 表示候选配置有变化，返回 1 表示检查未完成。
+对应分支的 musl 修复记录。它还核对 `main` 和 `community` 的[支持期限](https://alpinelinux.org/releases/)。
+构建工具 `tini`、`github-cli` 等来自 `community`，支持期可能更短。`--check` 返回 1 表示检查未完成，
+2 表示候选配置有变化，3 表示至少一个仓库已过支持期。`--latest` 只查询当前稳定分支。
 每日巡检会写入更新提示，版本仍由维护者审核。镜像构建时由 apk 验签。
 其他依赖需要单独检查，升级默认版本前应试编译并验收。
 
 直接用 Docker 时将 `--build-arg ALPINE_VERSION=...` 和 `--build-arg MUSL_VERSION=...`
-传给 `docker build`。用 `docker buildx imagetools inspect alpine:3.24` 查询索引摘要。
+传给 `docker build`。用 `docker buildx imagetools inspect alpine:3.25` 查询索引摘要。
 在 GitHub 的 **Build static Node.js → Run workflow** 填写精确的 `node_version`，
 即可试用 `alpine_version` 或 `musl_version`。覆盖参数的任务只上传测试产物。
 
