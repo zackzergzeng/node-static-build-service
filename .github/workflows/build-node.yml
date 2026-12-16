@@ -4,19 +4,6 @@ run-name: Build static Node.js (${{ github.event_name == 'pull_request' && 'PR v
 
 on:
   pull_request:
-    paths:
-      - 'Dockerfile'
-      - '.dockerignore'
-      - 'check-and-build.sh'
-      - 'entrypoint.sh'
-      - '.github/scripts/node-*.sh'
-      - '.github/scripts/release-policy.json'
-      - '.github/scripts/licenses/*.txt'
-      - '.github/scripts/node-smoke.js'
-      - '.github/scripts/node_*.py'
-      - '.github/scripts/workflow-timings.py'
-      - '.github/workflows/publish-node.yml'
-      - '.github/workflows/build-node.yml'
   push:
     branches: [main]
     paths: ['.github/workflows/build-node.yml']
@@ -69,6 +56,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      native: ${{ steps.scope.outputs.native }}
       # Literal fallbacks keep a failed lookup from expanding an empty matrix.
       has_work: ${{ steps.decide.outputs.has_work || 'false' }}
       versions: ${{ steps.decide.outputs.versions || '[]' }}
@@ -79,9 +67,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      # Trigger on every PR so a required status is never left pending on
+      # documentation changes. Diff both sides of renames against the PR base.
+      - name: Determine whether both native builds are needed
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if git diff --no-ext-diff --no-textconv --quiet --no-renames "$BASE" HEAD -- \
+              Dockerfile .dockerignore check-and-build.sh entrypoint.sh \
+              '.github/scripts/node-*.sh' '.github/scripts/node_*.py' \
+              .github/scripts/node-smoke.js .github/scripts/release-policy.json \
+              '.github/scripts/licenses/*.txt' .github/scripts/workflow-timings.py \
+              .github/scripts/sign-node.py .github/workflows/sign-node.yml \
+              .github/workflows/publish-node.yml .github/workflows/build-node.yml; then
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          else
+            [[ "$?" == 1 ]] || exit 1
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Resolve missing public releases
         id: decide
+        if: steps.scope.outputs.native != 'false'
         env:
           # Boolean false becomes an empty environment value. Force the strings.
           REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
@@ -329,6 +341,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check Alpine image and musl updates
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          status=0
+          python3 -B .github/scripts/check-platform-updates.py --check > "$RUNNER_TEMP/platform-review" || status=$?
+          {
+            echo '### Alpine and musl'
+            echo '```'
+            cat "$RUNNER_TEMP/platform-review"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            0) echo "Checked the current Alpine and musl pins." ;;
+            2) echo "::warning::Review the updated platform pins in the run summary before rebuilding." ;;
+            *) echo "::warning::Alpine update information unavailable. Check the indexes manually." ;;
+          esac
       - name: Report targets excluded during planning
         if: needs.plan.outputs.failures != '[]'
         env:
@@ -348,7 +378,7 @@ jobs:
     needs: [plan, compile, release]
     if: >-
       !cancelled() && github.event.repository.private == false &&
-      needs.plan.result != 'skipped'
+      needs.plan.result != 'skipped' && needs.plan.outputs.native != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
@@ -370,3 +400,32 @@ jobs:
           fi
           gh api --paginate --slurp "$endpoint/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
             python3 -B .github/scripts/workflow-timings.py "$created" >> "$GITHUB_STEP_SUMMARY"
+
+  native:
+    name: Native build verification
+    needs: [plan, compile]
+    if: >-
+      always() && github.event_name == 'pull_request' && github.event.repository.private == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require the two planned packages and successful native builds
+        env:
+          PLAN: ${{ needs.plan.result }}
+          REQUIRED: ${{ needs.plan.outputs.native }}
+          VERSIONS: ${{ needs.plan.outputs.versions }}
+          COMPILE: ${{ needs.compile.result }}
+        run: |
+          set -euo pipefail
+          [[ "$PLAN" == success ]]
+          if [[ "$REQUIRED" == false ]]; then
+            [[ "$COMPILE" == skipped ]]
+            echo "No native build inputs changed."
+            exit 0
+          fi
+          [[ "$REQUIRED" == true && "$COMPILE" == success ]]
+          jq -e '([.[].arch] | sort == ["arm64", "x64"]) and
+                 ([.[].version] | unique | length == 1) and
+                 (.[0].version | type == "string" and length > 0)' <<< "$VERSIONS"

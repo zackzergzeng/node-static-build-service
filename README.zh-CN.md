@@ -60,6 +60,18 @@ docker compose --env-file .env up -d --force-recreate
 docker exec node-static-build cat /etc/node-static-platform.json
 ```
 
+用 Python 3 和 Docker Buildx 可以只读检查当前分支，或查询其他分支的候选配置。
+
+```sh
+python3 -B .github/scripts/check-platform-updates.py --check
+python3 -B .github/scripts/check-platform-updates.py --alpine 3.24
+```
+
+报告核对多架构镜像索引、两套 APK 索引，以及 [Alpine SecDB](https://secdb.alpinelinux.org/)
+对应分支的 musl 修复记录。`--check` 返回 2 表示候选配置有变化，返回 1 表示检查未完成。
+每日巡检会写入更新提示，版本仍由维护者审核。镜像构建时由 apk 验签。
+其他依赖需要单独检查，升级默认版本前应试编译并验收。
+
 直接用 Docker 时将 `--build-arg ALPINE_VERSION=...` 和 `--build-arg MUSL_VERSION=...`
 传给 `docker build`。用 `docker buildx imagetools inspect alpine:3.24` 查询索引摘要。
 在 GitHub 的 **Build static Node.js → Run workflow** 填写精确的 `node_version`，
@@ -395,6 +407,10 @@ GitHub 的手动运行菜单是静态配置，需要同步修改 [build-node.yml
 同一公开仓库内的 PR 如果改到了镜像、构建脚本或托管构建工作流，会为两种架构
 完整编译固定版本 `v26.13.1`。编译作业只有仓库读权限，解压并验证成品后上传
 Actions artifact，发布作业会跳过。
+
+同仓库 PR 的 `Native build verification` 会核对同一版本的两种架构都编译成功。
+只改文档时跳过编译并给出通过状态。来自 fork 的 PR 跳过原生编译，审核后可在可信分支验证。
+默认分支包含该逻辑后，可在分支规则中保留现有两项必需检查，并补选这个固定名称。
 
 在 **Actions → Build static Node.js → Run workflow** 选择分支和 `major`
 （`22`、`24`、`26` 或 `all`）。
