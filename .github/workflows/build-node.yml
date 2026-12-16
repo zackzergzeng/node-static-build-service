@@ -65,6 +65,7 @@ jobs:
       versions: ${{ steps.decide.outputs.versions || '[]' }}
       releases: ${{ steps.decide.outputs.releases || '[]' }}
       failures: ${{ steps.decide.outputs.failures || '[]' }}
+      finalize: ${{ steps.decide.outputs.finalize || '[]' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,6 +129,7 @@ jobs:
             echo "has_work=$(jq 'length > 0' <<< "$json")"
             echo "versions=$json"
             echo "releases=$releases"
+            echo "finalize=$(jq -c '[.[].version] | unique' <<< "$releases")"
             echo "failures=$(jq -Rsc 'split("\n") | map(select(length > 0))' "$errors")"
           } >> "$GITHUB_OUTPUT"
 
@@ -291,9 +293,38 @@ jobs:
       arch: ${{ matrix.arch }}
       repair: ${{ matrix.repair }}
 
+  finalize:
+    name: Verify both architectures before publishing ${{ matrix.version }}
+    needs: [plan, release]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.release.result != 'skipped' &&
+      github.event.repository.private == false && github.event_name != 'pull_request' &&
+      !inputs.node_version &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      needs.plan.outputs.finalize != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.plan.outputs.finalize || '[]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Authenticate the staged files and publish one complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_STAGE_COMMIT: ${{ github.sha }}
+          NODE_VERSION: ${{ matrix.version }}
+        run: python3 -B .github/scripts/sign-node.py finalize "$NODE_VERSION"
+
   audit:
     name: Verify releases and report failed targets
-    needs: [plan, release]
+    needs: [plan, release, finalize]
     if: >-
       !cancelled() && github.event.repository.private == false &&
       github.event_name != 'pull_request' && !inputs.node_version &&

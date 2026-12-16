@@ -53,6 +53,7 @@ jobs:
           NODE_VERSION: ${{ inputs.version }}
           TARGET_ARCH: ${{ inputs.arch }}
           REPAIR: ${{ inputs.repair }}
+          NODE_STAGE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           python3 -B .github/scripts/node_policy.py source "$NODE_VERSION"

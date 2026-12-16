@@ -36,6 +36,7 @@ rel_body=""
 arch=x64
 notes_file=""
 uploaded=0
+staging_commit=""
 
 usage() {
   cat <<'USAGE'
@@ -153,6 +154,13 @@ load_release() {
         umask 077
         printf 'Authorization: Bearer %s\n' "$token" > "${tmp}/auth-header"
       )
+    fi
+    if [[ -n "$staging_commit" ]]; then
+      python3 -B "$script_dir/sign-node.py" lookup "${looked_up#node-}" > "$rel_body"
+      rel_status=404
+      if [[ -s "$rel_body" ]]; then rel_status=200; fi
+      classify_status "$looked_up"
+      return
     fi
     curl_args=(
       --silent --show-error --location
@@ -352,7 +360,7 @@ NOTES
 
 Before extracting, [verify the signature and GitHub attestation](https://github.com/${repo_name}/blob/main/README.md#verifying-a-download)
 or follow the [中文验签说明](https://github.com/${repo_name}/blob/main/README.zh-CN.md#校验下载).
-Wait for the .asc, .pub.asc and .asc.sigstore.json files and the archive attestation.
+Verify the .asc, .pub.asc and .asc.sigstore.json files and the archive attestation.
 The signed archive includes dependencies.json, build-info.json and sbom.spdx.json.
 
 OpenSSL is the copy bundled with this Node.js release. Select linux-x64
@@ -369,7 +377,12 @@ create_release() {
     notes="${tmp}/release-notes.md"
     write_notes "$notes" "$version" "$repo"
   fi
-  if ! gh_cmd release create "$tag" \
+  local -a options=()
+  if [[ -n "$staging_commit" ]]; then
+    options+=(--draft --target "$staging_commit")
+    printf '\n<!-- node-static-build-service %s %s -->\n' "$tag" "$staging_commit" >> "$notes"
+  fi
+  if ! gh_cmd release create "$tag" "${options[@]}" \
     --repo "$repo" \
     --title "Node.js ${version%-r*} static${suffix} (unofficial build)" \
     --notes-file "$notes" \
@@ -380,6 +393,12 @@ create_release() {
       return 0
     fi
     die "failed to create ${tag}"
+  fi
+  if [[ -n "$staging_commit" ]]; then
+    load_release "$tag"
+    if [[ "$rel_status" != 200 ]] || ! jq -e '.draft == true' "$rel_body" >/dev/null; then
+      die "failed to confirm the workflow draft for $tag"
+    fi
   fi
   echo "created: ${tag} (not marked Latest)" >&2
 }
@@ -547,6 +566,11 @@ cmd_publish() {
   if [[ "$self_hosted" == 0 ]]; then
     require_public deny
     python3 -B "$script_dir/node_policy.py" source "$version" >/dev/null
+    if [[ -n "$signing_output" && -z "${RELEASE_FIXTURE_DIR:-}" ]]; then
+      staging_commit="${NODE_STAGE_COMMIT:-}"
+      [[ "$staging_commit" =~ ^[0-9a-f]{40}$ && "${GITHUB_REPOSITORY:-}" == "$repo" && -z "$notes_file" ]] ||
+        die "hosted publication requires the workflow commit, repository and generated release notes"
+    fi
   elif [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     die "unexpected version: ${version}"
   elif [[ -n "$signing_output" ]]; then

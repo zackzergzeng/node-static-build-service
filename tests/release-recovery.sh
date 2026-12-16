@@ -333,3 +333,55 @@ done
 NODE_VERSION="$version" GITHUB_OUTPUT="$tmp/blocked" must_fail bash publish.sh
 [[ "$(sha256sum < "$files/$archive")" == "$old" && ! -s "$tmp/blocked" ]]
 echo "ok  approved rebuilds authorize two new archives while protecting the previous release"
+
+
+# Exercise draft creation and discovery with the same gh front end that the
+# hosted shell and Python steps share. Reject any attempt to use a live API.
+mkdir -p "$tmp/bin"
+printf '#!/bin/sh\nexit 86\n' > "$tmp/bin/curl"
+cat > "$tmp/bin/gh" <<'MOCK'
+#!/usr/bin/env python3
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+state = Path("fake-drafts.json")
+release = json.loads(state.read_text()) if state.exists() else None
+if args[:3] == ["api", "--paginate", "--slurp"]:
+    print(json.dumps([[release] if release else []]))
+    sys.exit(0)
+if args[:2] == ["release", "create"]:
+    assert release is None and "--draft" in args and "--latest=false" in args
+    sha = args[args.index("--target") + 1]
+    assert sha == os.environ["NODE_STAGE_COMMIT"]
+    body = Path(args[args.index("--notes-file") + 1]).read_text()
+    assert "node-v24.11.1-r2" in body and "supersedes [node-v24.11.1]" in body
+    assert "github.com/nodejs/node/releases/tag/v24.11.1\n" in body
+    release = {"id": 12, "tag_name": args[2], "draft": True, "prerelease": False,
+               "target_commitish": sha, "body": body, "assets": []}
+else:
+    assert args[:2] == ["release", "upload"] and args[2] == release["tag_name"]
+    assert "--clobber" not in args
+    file = Path(args[3])
+    assert file.name not in {a["name"] for a in release["assets"]}
+    release["assets"].append({"name": file.name, "state": "uploaded",
+                              "digest": "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest()})
+state.write_text(json.dumps(release))
+MOCK
+chmod +x "$tmp/bin/curl" "$tmp/bin/gh"
+(
+  unset RELEASE_FIXTURE_DIR GH_BIN
+  export GITHUB_TOKEN=offline-test-only PATH="$tmp/bin:$PATH"
+  export NODE_STAGE_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  for platform in x64 arm64; do
+    NODE_VERSION="$revision" TARGET_ARCH="$platform" GITHUB_OUTPUT="$tmp/staged-$platform" bash publish.sh
+    cmp "$tmp/$platform" "$tmp/staged-$platform"
+  done
+  jq -e '.draft and (.assets | length == 6)' fake-drafts.json >/dev/null
+  NODE_VERSION="$revision" NODE_STAGE_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb must_fail bash publish.sh
+  grep -q 'different build commit' "$tmp/rejected.err"
+)
+echo "ok  both architectures use the same private draft, pinned to the tested workflow commit"
