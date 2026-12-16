@@ -17,6 +17,8 @@ on:
       - '.github/scripts/node_deps.py'
       - '.github/scripts/node_sources.py'
       - '.github/scripts/node_storage.py'
+      - '.github/scripts/node_platform.py'
+      - '.github/scripts/licenses/*.txt'
       - '.github/workflows/custom-deps.yml'
       - 'tests/custom-integration.sh'
 

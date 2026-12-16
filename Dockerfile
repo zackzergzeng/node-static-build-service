@@ -8,6 +8,8 @@
 ARG ALPINE_VERSION=3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 FROM alpine:${ALPINE_VERSION}
 ARG ALPINE_VERSION
+# Keep the entire APK revision. Both packages must exist on this Alpine branch.
+ARG MUSL_VERSION=1.2.5-r13
 
 # apk mirror for this image build only; nothing is installed at run time.
 # Default is the official Alpine CDN. In mainland China you may prefer a
@@ -22,7 +24,8 @@ ARG APK_MIRROR=dl-cdn.alpinelinux.org
 #   service:         bash, ca-certificates, curl, gnupg, github-cli, jq, tini, tzdata, xz
 # Use the official multi-architecture index. Record the installed apk versions.
 # hadolint ignore=DL3018
-RUN sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
+RUN case "$MUSL_VERSION" in ''|*[!0-9.r-]*) echo 'Expected a full musl APK revision' >&2; exit 1 ;; esac \
+ && sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
  && apk add --no-cache \
       bash \
       build-base \
@@ -33,6 +36,8 @@ RUN sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
       github-cli \
       jq \
       linux-headers \
+      "musl=$MUSL_VERSION" \
+      "musl-dev=$MUSL_VERSION" \
       nasm \
       perl \
       perl-text-template \
@@ -40,8 +45,7 @@ RUN sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
       tar \
       tini \
       tzdata \
-      xz \
- && printf 'alpine:%s\n' "$ALPINE_VERSION" > /etc/node-static-base
+      xz
 
 ENV TZ=UTC \
     DATA_DIR=/data \
@@ -52,7 +56,9 @@ ENV TZ=UTC \
 
 COPY check-and-build.sh entrypoint.sh .github/scripts/node-*.sh .github/scripts/node_*.py .github/scripts/node-smoke.js /usr/local/bin/
 COPY --chmod=0644 .github/scripts/release-policy.json /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/check-and-build.sh /usr/local/bin/entrypoint.sh \
+COPY --chmod=0644 .github/scripts/licenses/*.txt /usr/local/bin/licenses/
+RUN python3 -B /usr/local/bin/node_platform.py image "$ALPINE_VERSION" "$MUSL_VERSION" \
+ && chmod 0755 /usr/local/bin/licenses /usr/local/bin/check-and-build.sh /usr/local/bin/entrypoint.sh \
       /usr/local/bin/node-release.sh /usr/local/bin/node-deliver.sh \
  && chmod 0644 /usr/local/bin/node-common.sh /usr/local/bin/node-build.sh /usr/local/bin/node_*.py /usr/local/bin/node-smoke.js
 

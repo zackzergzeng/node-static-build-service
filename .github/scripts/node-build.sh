@@ -303,7 +303,7 @@ add_distribution_files() {
   fi
 
   cat > "${dest}/NOTICE" <<'NOTICE'
-This archive is an unofficial community build of Node.js, produced by
+This archive is an unofficial community build of the Node.js® runtime, produced by
 node-static-build-service:
 
   https://github.com/zackzergzeng/node-static-build-service
@@ -323,5 +323,11 @@ not pass --with-corepack and does not download yarn or pnpm.
 WITHOUT_COREPACK=1 is a local exclusion only, and only where configure
 still accepts --without-corepack. This build does not include the TC39
 Temporal JavaScript API.
+
+See platform.json for the build image and APK revisions. The licenses/
+directory includes the musl copyright notice and the GCC runtime library
+license and exception. Keep these notices when redistributing bin/node.
+Node.js® is a registered trademark of the OpenJS Foundation.
+npm is a registered trademark of npm, Inc.
 NOTICE
 }
