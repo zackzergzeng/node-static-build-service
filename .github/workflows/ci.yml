@@ -32,6 +32,7 @@ jobs:
           bash tests/release-recovery.sh
           bash tests/build-options.sh
           bash tests/release-host.sh
+          python3 -B tests/test_policy.py
           bash tests/protect-main.sh
           python3 -B tests/test_inventory.py
           python3 -B tests/test_timings.py
@@ -47,7 +48,10 @@ jobs:
       - name: Build image
         run: docker build -t node-static-build-service .
       - name: Container starts and --help works
-        run: docker run --rm node-static-build-service check-and-build.sh --help
+        run: |
+          docker run --rm node-static-build-service check-and-build.sh --help
+          docker run --rm --network none --user "$(id -u):$(id -g)" node-static-build-service \
+            python3 -B /usr/local/bin/node_policy.py majors all
       - name: Check automatic parallelism under a 1.5 GiB memory limit
         run: |
           docker run --rm --network none --memory=1536m node-static-build-service bash -euc '

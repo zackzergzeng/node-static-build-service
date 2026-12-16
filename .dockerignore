@@ -8,4 +8,5 @@
 .github/scripts/*
 !.github/scripts/node-*.sh
 !.github/scripts/node_*.py
+!.github/scripts/release-policy.json
 !.github/scripts/node-smoke.js

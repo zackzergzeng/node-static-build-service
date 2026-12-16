@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from node_metadata import check_metadata, sha256
+from node_policy import policy
 
 REPOSITORY = "zackzergzeng/node-static-build-service"
 # Only these original bytes predate archive provenance. All six packages
@@ -101,7 +102,8 @@ class Release:
     def __init__(self, repo, version, expected, arch="x64"):
         require(arch in ("x64", "arm64"), "invalid architecture")
         require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "invalid repository")
-        require(re.fullmatch(r"v(22|24|26)\.[0-9]+\.[0-9]+", version), "invalid Node version")
+        require(policy().allows(version, verify=True), "invalid Node version")
+        self.can_sign = policy().allows(version)
         require(re.fullmatch(r"[0-9a-f]{64}", expected), "expected a lowercase SHA-256")
         self.repo, self.tag, self.expected = repo, f"node-{version}", expected
         self.archive = Path(f"{self.tag}-linux-{arch}.tar.xz")
@@ -136,6 +138,7 @@ class Release:
                 f"GitHub digest mismatch: {path}")
 
     def prepare(self):
+        require(self.can_sign, "verify-only versions cannot be signed")
         assets = self.snapshot()
         for path in self.inputs + self.outputs:
             if path.name in assets:
@@ -154,6 +157,7 @@ class Release:
             print(f"signature={self.signature.name}", file=outputs)
 
     def publish(self, bundle_path):
+        require(self.can_sign, "verify-only versions cannot be signed")
         if bundle_path:
             require(not self.bundle.exists(), "refusing to replace an existing attestation")
             shutil.copyfile(bundle_path, self.bundle)
@@ -198,6 +202,7 @@ def audit_package(repo, release, arch):
 def audit(repo):
     """Read-only. Never execute release contents or authorize a new signature."""
     require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "invalid repository")
+    rules = policy()
     pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
     failures, checked = [], 0
     # A deleted release would otherwise disappear from the list being checked.
@@ -205,7 +210,7 @@ def audit(repo):
     for page in pages:
         for release in page:
             tag = release["tag_name"]
-            if release["draft"] or not re.fullmatch(r"node-v(22|24|26)\.\d+\.\d+", tag, re.ASCII):
+            if release["draft"] or not tag.startswith("node-") or not rules.allows(tag[5:], verify=True):
                 continue
             required.discard(tag)
             for arch in ("x64", "arm64"):
@@ -235,7 +240,8 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] in ("verify", "verify-all"):
         archive = Path(sys.argv[2]).absolute()
-        require(re.fullmatch(r"node-v(22|24|26)\.[0-9]+\.[0-9]+-linux-(?:x64|arm64)\.tar\.xz", archive.name),
+        match = re.fullmatch(r"node-(v[^-]+)-linux-(?:x64|arm64)\.tar\.xz", archive.name)
+        require(match and policy().allows(match[1], verify=True),
                 "expected the original archive name")
         verify_download(REPOSITORY, archive, provenance=sys.argv[1] == "verify-all")
         return

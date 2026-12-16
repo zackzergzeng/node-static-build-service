@@ -10,6 +10,7 @@ on:
       - 'check-and-build.sh'
       - 'entrypoint.sh'
       - '.github/scripts/node-*.sh'
+      - '.github/scripts/release-policy.json'
       - '.github/scripts/node-smoke.js'
       - '.github/scripts/node_*.py'
       - '.github/scripts/workflow-timings.py'
@@ -24,7 +25,7 @@ on:
     inputs:
       major:
         description: >-
-          all builds the latest stable source of majors 22, 24, and 26.
+          all builds the latest stable source of every tracked major.
           Choose one major to build a single line first.
         required: false
         type: choice
@@ -35,7 +36,7 @@ on:
           - "24"
           - "26"
       node_version:
-        description: Exact version for an artifact-only regression build (e.g. v26.13.1)
+        description: Exact version for an artifact-only regression build (vX.Y.Z)
         type: string
         required: false
 
@@ -76,7 +77,7 @@ jobs:
           # Boolean false becomes an empty environment value. Force the strings.
           REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
           MAJOR_INPUT: ${{ inputs.major || 'all' }}
-          NODE_VERSION: ${{ github.event_name == 'pull_request' && 'v26.13.1' || inputs.node_version }}
+          NODE_VERSION: ${{ inputs.node_version }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -93,28 +94,23 @@ jobs:
             echo "repository.private did not evaluate to true or false. Not building." >&2
             exit 1
           fi
-          case "${MAJOR_INPUT:-all}" in
-            all) majors="22,24,26" ;;
-            22|24|26) majors="$MAJOR_INPUT" ;;
-            *)
-              echo "unsupported major input" >&2
-              exit 1
-              ;;
-          esac
+          if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+            NODE_VERSION="$(python3 -B .github/scripts/node_policy.py regression)"
+          fi
+          [[ "$MAJOR_INPUT" == all || "$MAJOR_INPUT" =~ ^[1-9][0-9]*$ ]] || {
+            echo "Select all or one tracked major." >&2
+            exit 1
+          }
           list="${RUNNER_TEMP}/node-versions.txt"
           repairs="${RUNNER_TEMP}/node-repairs.txt"
           errors="${RUNNER_TEMP}/node-errors.txt"
           : > "$repairs"
           : > "$errors"
           if [[ -n "$NODE_VERSION" ]]; then
-            if [[ ! "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]] ||
-               [[ "$MAJOR_INPUT" != all && "$NODE_VERSION" != "v${MAJOR_INPUT}."* ]]; then
-              echo "node_version must be a stable vX.Y.Z in the selected major." >&2
-              exit 1
-            fi
+            python3 -B .github/scripts/node_policy.py version "$NODE_VERSION" "$MAJOR_INPUT"
             printf '%s %s\n' "$NODE_VERSION" x64 "$NODE_VERSION" arm64 > "$list"
           else
-            args=(--majors "$majors" --repo "$GITHUB_REPOSITORY" --arch all --repair-list "$repairs" --error-list "$errors")
+            args=(--majors "$MAJOR_INPUT" --repo "$GITHUB_REPOSITORY" --arch all --repair-list "$repairs" --error-list "$errors")
             if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
               args+=(--build-only)
             fi
@@ -182,10 +178,7 @@ jobs:
             x64:x86_64|arm64:aarch64) echo "Native $TARGET_ARCH runner: $(uname -m)" ;;
             *) echo "Cannot build $TARGET_ARCH natively on $(uname -m)" >&2; exit 1 ;;
           esac
-          if [[ ! "$NODE_VERSION" =~ ^v(22|24|26)\.[0-9]+\.[0-9]+$ ]]; then
-            echo "refusing unexpected NODE_VERSION" >&2
-            exit 1
-          fi
+          python3 -B .github/scripts/node_policy.py version "$NODE_VERSION"
           data="${RUNNER_TEMP:?}/node-data"
           mkdir -p "$data"
           # Drop release credentials before any docker process is started.

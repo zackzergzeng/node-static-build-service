@@ -329,6 +329,13 @@ Node.js 官方源码的签名由构建阶段另行验证。
 分别检查 Linux x64 和 ARM64，只编译缺少的架构，发布到同一个 `node-vX.Y.Z` Release。已发布且校验完整的包
 会跳过。定时任务跟踪各主版本的最新版本，不回填历史补丁版本。
 
+托管版本由 [release-policy.json](.github/scripts/release-policy.json) 管理。
+托管构建、发布和签名只接受 `tracked_majors` 中的主版本。
+停更时将对应主版本移到 `verify_only_majors`，历史包仍可通过日常审计、`verify` 和
+`verify-all` 验签。`regression_version` 必须是跟踪范围内的完整稳定版本号。
+GitHub 的手动运行菜单是静态配置，需要同步修改 [build-node.yml](.github/workflows/build-node.yml)
+中的 `major` 选项。CI 会核对顺序和内容。自托管的 `NODE_MAJOR` 和定制依赖 JSON 独立生效。
+
 同一公开仓库内的 PR 如果改到了镜像、构建脚本或托管构建工作流，会为两种架构
 完整编译固定版本 `v26.13.1`。编译作业只有仓库读权限，解压并验证成品后上传
 Actions artifact，发布作业会跳过。
