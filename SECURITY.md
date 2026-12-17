@@ -22,6 +22,10 @@ In **Settings → Advanced Security → Private vulnerability reporting**, choos
 Check that a non-maintainer can see the report button and that notifications are monitored.
 Keep recovery codes offline and protect maintainer access with a passkey or hardware key.
 
+In the same settings, enable **Dependabot alerts** for the dependencies
+GitHub can identify. Review the separate Alpine and musl report in the daily
+workflow and check Node.js security releases for updates to bundled libraries.
+
 The following optional commands use Python 3 and GitHub CLI on an administrator's
 workstation. They target only `zackzergzeng/node-static-build-service`. Preview first.
 The apply command enables private reporting, adds missing topics without deleting
@@ -121,11 +125,23 @@ bash .github/scripts/protect-main.sh --check
 The script only creates a missing ruleset for this repository. It leaves
 existing rules unchanged and checks the result. Activation requires
 **Administration: write**. Do not grant that permission to build workflows.
-The policy blocks force pushes and deletion of `main` and requires a pull
-request with both CI checks up to date. Changes to the listed paths require
-owner review. A sole owner cannot approve their own PR. Administrators
-can bypass requirements through a PR for that case or an emergency.
-Record the reason in the PR and review both CI results before merging.
+For an existing **Protect main** ruleset, open **Settings → Rules → Rulesets**.
+Edit **Require status checks to pass**. Keep the branch up to date requirement
+enabled and select all three checks from **GitHub Actions**.
+
+- `ShellCheck and Hadolint`
+- `Docker build smoke test`
+- `Native build verification`
+
+Save the changes and run `--check` again. The last check requires successful
+x64 and ARM64 builds for build input changes on same-repository PRs. A
+documentation change passes without compiling. Fork PRs skip native jobs.
+Review external code first and validate build changes on a trusted branch.
+
+The policy blocks force pushes and deletion of `main`. Changes to the listed
+paths require owner review. A sole owner cannot approve their own PR.
+Administrators can bypass requirements through a PR for that case or an
+emergency. Record the reason and review all three results before merging.
 
 ## First release fingerprints
 

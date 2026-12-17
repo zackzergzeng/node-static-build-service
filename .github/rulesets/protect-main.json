@@ -17,7 +17,8 @@
         "strict_required_status_checks_policy": true,
         "required_status_checks": [
           {"context": "ShellCheck and Hadolint", "integration_id": 15368},
-          {"context": "Docker build smoke test", "integration_id": 15368}
+          {"context": "Docker build smoke test", "integration_id": 15368},
+          {"context": "Native build verification", "integration_id": 15368}
         ]
       }
     },

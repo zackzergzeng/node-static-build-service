@@ -10,11 +10,11 @@ CPU and kernel before deployment. The bundled npm and npx are scripts requiring
 
 | Download a runtime | Architecture | Before extracting |
 | --- | --- | --- |
-| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` → `linux-x64`, `aarch64` → `linux-arm64` | Get all six files for **one** target. Run [`verify-all`](#verifying-a-download) from a trusted checkout of `main`. Stop if any file or proof is missing or verification fails. |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` → `linux-x64`, `aarch64` → `linux-arm64` | Get all six files for **one** target. Run [`verify-all`](#verifying-a-download) from trusted build service source. Stop if any file or proof is missing or verification fails. |
 
 These are example tags. Check [all releases](https://github.com/zackzergzeng/node-static-build-service/releases)
 for newer builds and security updates. GitHub's **Latest** identifies the build service.
-Its `0.1.0` source predates the current verifier. The three original x64 archives
+The verifier ships with the service starting in `0.2.0`. The three original x64 archives
 use pinned digests in place of archive provenance and still require authenticated signatures.
 
 For a self-hosted build, one Alpine container checks [nodejs.org](https://nodejs.org/)
@@ -422,7 +422,7 @@ fails and preserves the existing assets. A self-hosted upload also fails if
 a remote archive with the same name has different bytes. Both copies are kept.
 
 These tags are deliberately separate from the project's own semver tags such
-as `0.1.0`. Releases are created with `--latest=false` so a Node build does
+as `0.2.0`. Releases are created with `--latest=false` so a Node build does
 not become the repository's "Latest" release.
 
 Without `PUBLISH_GITHUB_REPO`, artifacts stay under `$DATA_DIR/output`. A failed publish sends a webhook notification when
@@ -446,7 +446,9 @@ also record the Alpine and OpenSSL versions.
 ### Verifying a download
 
 Choose `arm64` for Linux AArch64 or `x64` for Linux x86-64. Download **all six
-files** for the same version and architecture. From a trusted checkout of `main`, use Python 3.11+,
+files** for the same version and architecture. Use the trusted source tree of
+build service `0.2.0` or a later release, or a reviewed checkout of `main`.
+Run the following from the repository root with Python 3.11+,
 GnuPG 2.4 and a current GitHub CLI with `gh attestation verify`.
 
 ```sh
@@ -523,8 +525,8 @@ The stable `Native build verification` status checks that both architectures
 completed successfully for the same version on a same-repository PR. A
 documentation-only change skips compilation and reports success. Forks skip
 the native workflow. Review external changes on a trusted branch for a native
-run. Once present on the default branch, this status can be selected alongside
-the two existing required CI checks in the branch ruleset.
+run. The [main branch policy](SECURITY.md#main-branch-policy) lists this
+status alongside the two CI checks. Existing rulesets need a manual update.
 
 From **Actions → Build static Node.js → Run workflow**, choose a branch and
 a `major` (one of `22`, `24`, `26`, or `all`).
@@ -568,7 +570,7 @@ and publishing.
 
 Do **not** use the repository's "Latest" release or
 `/repos/{owner}/{repo}/releases/latest` for these binaries. That pointer is
-kept for project releases such as `0.1.0`.
+kept for project releases such as `0.2.0`.
 
 Download a known Node version:
 
@@ -695,8 +697,8 @@ New builds include the applicable reviewed texts under `licenses/`.
 The scripts, Dockerfile, and documentation in this repository are licensed
 under the MIT License. See [LICENSE](LICENSE).
 
-The source tree contains the build service. Its release archives include
-Node.js and npm with their upstream license notices. If *you* redistribute artifacts that this tool produces, you must
+Project source archives contain the build service. The separate runtime
+archives include Node.js and npm with their upstream license notices. If *you* redistribute artifacts that this tool produces, you must
 follow their own licenses:
 
 - A static `node` binary is a Node.js build. Node.js itself is MIT, but the

@@ -29,7 +29,7 @@ if policy --check || DENIED=1 policy --apply; then exit 1; fi
 policy --apply
 policy --apply
 policy --check
-python3 - "$STATE" "$root/.github/workflows/ci.yml" <<'PY'
+python3 - "$STATE" "$root/.github/workflows" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -41,12 +41,30 @@ assert all(b["bypass_mode"] == "pull_request" for b in rules["bypass_actors"])
 params = {r["type"]: r.get("parameters") for r in rules["rules"]}
 assert {"deletion", "non_fast_forward"} <= set(params)
 assert params["pull_request"]["require_code_owner_review"]
+assert params["required_status_checks"]["strict_required_status_checks_policy"]
 checks = params["required_status_checks"]["required_status_checks"]
-jobs = yaml.safe_load(Path(sys.argv[2]).read_text())["jobs"]
-assert {c["context"] for c in checks} == {job["name"] for job in jobs.values()}
+workflows = Path(sys.argv[2])
+jobs = yaml.safe_load((workflows / "ci.yml").read_text())["jobs"]
+native = yaml.safe_load((workflows / "build-node.yml").read_text())["jobs"]["native"]
+assert native["name"] == "Native build verification"
+assert sorted(c["context"] for c in checks) == sorted(job["name"] for job in [*jobs.values(), native])
 assert all(c["integration_id"] == 15368 for c in checks)
 PY
+cp "$STATE" "$tmp/expected"
+# An existing two-check policy, a lookalike name or the wrong app must fail
+# without --apply rewriting the existing ruleset.
+for change in \
+  'map(select(.context != "Native build verification"))' \
+  'map(if .context == "Native build verification" then .context += " (old)" else . end)' \
+  'map(.integration_id = 1)'; do
+  jq "(.rules[] | select(.type == \"required_status_checks\").parameters.required_status_checks) |= $change" \
+    "$tmp/expected" > "$STATE"
+  cp "$STATE" "$tmp/before"
+  if policy --check || policy --apply; then exit 1; fi
+  cmp "$STATE" "$tmp/before"
+done
+cp "$tmp/expected" "$STATE"
 sed -i 's/"active"/"disabled"/' "$STATE"
 if policy --check || policy --apply; then exit 1; fi
 grep -q disabled "$STATE"
-echo 'ok  main protection uses current CI jobs and never overwrites existing settings'
+echo 'ok  main protection requires exact CI and native checks and preserves existing settings'

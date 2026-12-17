@@ -27,10 +27,13 @@ fi
 # Ignore GitHub-generated IDs and optional defaults. Check the required
 # rule parameters and the exact branch scope and bypass list.
 gh api --hostname github.com "$api/$id" | jq -e --slurpfile expected "$policy" '
+  # jq contains() accepts substrings. GitHub requires exact names and app IDs.
+  def checks: [.rules[] | select(.type == "required_status_checks") |
+    .parameters.required_status_checks[] | {context, integration_id}];
   $expected[0] as $p |
   .name == $p.name and .target == $p.target and .enforcement == "active" and
   .conditions == $p.conditions and .bypass_actors == $p.bypass_actors and
-  (.rules | contains($p.rules))
+  (.rules | contains($p.rules)) and ((($p | checks) - checks) == [])
 ' >/dev/null || {
   echo "Check $repo ruleset $id manually. Could not confirm the required settings." >&2
   exit 1

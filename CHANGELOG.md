@@ -7,12 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+This release updates the build service and its download verifier. The six
+existing Linux archives keep their original signatures and checksums.
+
 ### Added
 
-- Pin the Alpine image and the complete musl APK revision. Test platform
-  overrides without publishing, check cached outputs against the builder
-  and record the static libraries and their notices in new archives.
-
+- New hosted releases stage both architectures in a draft. The final job
+  checks all twelve files and verifies signatures and build provenance
+  before publication. Reviewed rebuilds can use a new revision tag.
+- The daily platform check compares both architectures with Alpine indexes,
+  support dates and musl security fixes. Platform overrides can be tested
+  without publishing.
+- New packages include static library and npm notices. The
+  [supplemental notices](THIRD_PARTY_NOTICES.md) identify the original
+  six archives by SHA-256.
 - The hosted release policy defines tracked majors, historical verification
   lines and the exact PR regression version. CI checks the dispatch menu.
 - Standard builds include `dependencies.json`, `build-info.json` and a
@@ -22,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attestations and still require a valid attested signature.
 - Native x64 and ARM64 integration runs build the custom example and test
   its packaged runtime, including an offline npm install and npx invocation.
-- A main branch ruleset and CODEOWNERS are available for admin activation.
+- The main branch ruleset template includes `Native build verification`.
+  Administrators with an existing ruleset can [add the check](SECURITY.md#main-branch-policy).
 - Self-hosted builds check available space before downloading sources.
   `--preview-logs` shows the next check log rotation and compiler log expiration.
 - Custom builds can export bundled versions with `--list-deps`, read JSON
@@ -42,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sort ICU object lists in generated build files to stabilize link order
+  without modifying verified upstream source files.
 - Exact-version verification has its own queue so a long regression build
   cannot hold up scheduled release checks. Actions reports queue and stage times.
 - The builder waits for its log writer on exit so a caller can immediately
@@ -55,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New builders use a pinned Alpine 3.25 image with musl and musl-dev
+  `1.2.6-r7`. Rebuild the image before compiling new runtimes.
 - Self-hosted signing, upload and notifications now run through `release.sh`
   on the host. Remove release credentials from the build service.
 - Set `dependencies.openssl` in a local JSON configuration for custom builds.
