@@ -624,6 +624,10 @@ For a given commit, check the following results:
 
 ## License
 
+For the first six signed Linux packages, keep the
+[supplemental third-party notices](THIRD_PARTY_NOTICES.md) with the archive.
+New builds include the applicable reviewed texts under `licenses/`.
+
 The scripts, Dockerfile, and documentation in this repository are licensed
 under the MIT License. See [LICENSE](LICENSE).
 

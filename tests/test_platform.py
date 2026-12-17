@@ -1,5 +1,5 @@
 """Exercise reviewed platform pins, package names, cache evidence and dispatch guards."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -74,6 +74,39 @@ class PlatformTests(unittest.TestCase):
         bad.symlink_to(platform.LICENSES / bad.name)
         with self.assertRaisesRegex(ValueError, "notice"):
             platform.main(["check", str(self.work)])
+
+    def test_npm_notices_follow_exact_installed_versions_and_declarations(self):
+        record = platform.platform_record(self.alpine, self.musl, self.release, self.packages)
+        image = self.work / "image.json"
+        image.write_text(json.dumps(record))
+        self.enterContext(patch.object(platform, "IMAGE_RECORD", image))
+        self.assertFalse(platform.npm_notices(self.work))
+        modules = self.work / "lib/node_modules/npm/node_modules"
+        for (name, version), license_id in platform.NPM_NOTICES.items():
+            folder = modules / name
+            folder.mkdir(parents=True)
+            (folder / "package.json").write_text(json.dumps({"name": name, "version": version, "license": license_id}))
+        platform.write_runtime(self.work)
+        platform.check_runtime(self.work, record)
+        files = list((self.work / "licenses").glob("npm-*.txt"))
+        self.assertEqual(len(files), 5)
+        cc = self.work / "licenses/npm-spdx-exceptions-2.5.0.txt"
+        self.assertIn("2010-2015 Linux Foundation", cc.read_text())
+        self.assertIn("creativecommons.org/licenses/by/3.0/", cc.read_text())
+        pkg = modules / "spdx-exceptions/package.json"
+        changed = json.loads(pkg.read_bytes())
+        pkg.write_text(json.dumps({**changed, "license": "MIT"}))
+        with self.assertRaisesRegex(ValueError, "license changed"):
+            platform.check_runtime(self.work, record)
+        pkg.write_text(json.dumps({**changed, "version": "2.6.0"}))
+        warning = io.StringIO()
+        with redirect_stderr(warning), self.assertRaisesRegex(ValueError, "unexpected npm notice"):
+            platform.check_runtime(self.work, record)
+        self.assertIn("Review the license", warning.getvalue())
+        pkg.write_text(json.dumps(changed))
+        cc.unlink()
+        with self.assertRaisesRegex((OSError, ValueError), "spdx-exceptions"):
+            platform.check_runtime(self.work, record)
 
     def test_override_without_node_version_cannot_plan_a_release(self):
         jobs = yaml.safe_load((ROOT / ".github/workflows/build-node.yml").read_text())["jobs"]

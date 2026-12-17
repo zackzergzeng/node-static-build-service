@@ -506,6 +506,9 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 
 ## 许可证
 
+使用首发的六份 Linux 签名包时，请同时保留[第三方许可补充材料](THIRD_PARTY_NOTICES.md)。
+新构建会把对应版本已核对的许可和署名放入 `licenses/`。
+
 本仓库中的脚本、Dockerfile 和文档使用 MIT License，见 [LICENSE](LICENSE)。
 
 源码树提供构建服务，Release 压缩包包含 Node.js、npm 和上游许可声明。若你分发本工具编出的

@@ -1,0 +1,20 @@
+spdx-exceptions 2.5.0
+SPDX license exception identifiers, compiled by Kyle Mitchell.
+Package: https://registry.npmjs.org/spdx-exceptions/-/spdx-exceptions-2.5.0.tgz
+Source and attribution: https://github.com/jslicense/spdx-exceptions.json/blob/3aa64bec339abc6a3eca00c3436aaa7e154b8799/README.md
+Specification: https://spdx.org/
+
+The package credits The Linux Foundation. Its README cites the SPDX
+Specification 2.0 and reproduces the following notice.
+
+Copyright © 2010-2015 Linux Foundation and its Contributors. Licensed
+under the Creative Commons Attribution License 3.0 Unported. All other
+rights are expressly reserved.
+
+Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+https://creativecommons.org/licenses/by/3.0/
+https://creativecommons.org/licenses/by/3.0/legalcode
+
+The build service packages the identifier lists supplied with npm.
+It does not edit the identifiers. “SPDX” is a registered trademark of
+The Linux Foundation Corporation. Attribution does not imply endorsement.

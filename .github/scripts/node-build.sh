@@ -327,6 +327,8 @@ Temporal JavaScript API.
 See platform.json for the build image and APK revisions. The licenses/
 directory includes the musl copyright notice and the GCC runtime library
 license and exception. Keep these notices when redistributing bin/node.
+The npm-*.txt files in that directory supplement selected dependencies
+of the bundled npm CLI. Retain the licenses in the package tree as well.
 Node.js® is a registered trademark of the OpenJS Foundation.
 npm is a registered trademark of npm, Inc.
 NOTICE
