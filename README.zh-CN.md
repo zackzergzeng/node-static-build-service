@@ -98,6 +98,10 @@ tail -f data/logs/build-node-*-linux-*.log
 cgroup v1 或 v2 上限。内存紧张时可以通过 `JOBS=1` 手动覆盖。所有版本都传
 `--fully-static`，只有上游仍在帮助中列出 `--enable-static` 时才附加该参数。
 
+部分旧版本按文件系统返回的顺序链接 ICU。构建脚本会参照
+[Node.js #67206](https://github.com/nodejs/node/pull/67206) 对生成的 ICU 对象列表分组排序。
+这一步保留原始源码，已有序的列表保持原样。其他构建输入仍可能影响二进制摘要。
+
 固定编某个版本：
 
 ```sh
