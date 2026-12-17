@@ -5,11 +5,11 @@
 # Self-contained: the build context is this directory and check-and-build.sh
 # does the whole job (check, verify, compile, pack). Run from this directory:
 #   docker build -t node-static-build-service .
-ARG ALPINE_VERSION=3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+ARG ALPINE_VERSION=3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 FROM alpine:${ALPINE_VERSION}
 ARG ALPINE_VERSION
 # Keep the entire APK revision. Both packages must exist on this Alpine branch.
-ARG MUSL_VERSION=1.2.5-r13
+ARG MUSL_VERSION=1.2.6-r7
 
 # apk mirror for this image build only; nothing is installed at run time.
 # Default is the official Alpine CDN. In mainland China you may prefer a
