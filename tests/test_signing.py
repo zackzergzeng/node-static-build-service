@@ -170,6 +170,22 @@ class SigningTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             signing.verify_gpg(self.release.archive, self.release.signature)
 
+    def test_new_revision_is_the_only_signable_target_and_has_no_legacy_exception(self):
+        signing.policy.return_value = Policy({**json.loads(FIXTURE.read_bytes()), "rebuilds": {VERSION: 2}})
+        previous = signing.Release(REPO, VERSION, self.hash)
+        with self.assertRaisesRegex(ValueError, "verify-only"):
+            previous.prepare()
+        current = signing.Release(REPO, VERSION + "-r2", self.hash)
+        self.assertTrue(current.can_sign)
+        self.assertEqual(current.tag, f"node-{VERSION}-r2")
+        self.assertNotIn(current.archive.name, signing.LEGACY_X64)
+        with patch.object(sys, "argv", ["sign-node.py", "verify-all", current.archive.name]), \
+                patch.object(signing, "verify_download") as verify:
+            signing.main()
+            verify.assert_called_once_with(signing.REPOSITORY, current.archive.absolute(), provenance=True)
+        with self.assertRaisesRegex(ValueError, "invalid Node version"):
+            signing.Release(REPO, VERSION + "-r3", self.hash)
+
     def test_publish_retry_and_resume_from_signature(self):
         self.attest()
         before = self.files.copy()
@@ -254,6 +270,82 @@ class SigningTests(unittest.TestCase):
         with patch.dict(signing.LEGACY_X64, {archive.name: self.hash}):
             with self.assertRaisesRegex(ValueError, "missing archive provenance"):
                 signing.verify_download(REPO, archive, provenance=True)
+
+
+    def test_workflow_draft_requires_both_signatures_and_commit_bound_provenance_before_one_patch(self):
+        commit = "a" * 40
+        self.enterContext(patch.dict(os.environ, NODE_STAGE_COMMIT=commit))
+        tag = self.release.tag
+        published, proofs, checks = [], {}, []
+        draft = {"id": 42, "draft": True, "name": "example", "target_commitish": commit,
+                 "body": f"<!-- node-static-build-service {tag} {commit} -->"}
+
+        def api(*args):
+            if args[:3] == ("api", "--paginate", "--slurp"):
+                snapshot = json.loads(self.github("api", f"repos/{REPO}/releases/tags/{tag}"))
+                for i, asset in enumerate(snapshot["assets"]):
+                    asset["id"] = i + 1
+                return json.dumps([[], [snapshot | draft]])
+            if args[:3] == ("api", "--method", "PATCH"):
+                self.assertEqual(args[3:], (f"repos/{REPO}/releases/42", "-F", "draft=false", "-f", "make_latest=false"))
+                published.append(tag)
+                draft["draft"] = False
+                return json.dumps(draft | {"tag_name": tag, "prerelease": False})
+            if args == ("api", f"repos/{REPO}/git/matching-refs/tags/{tag}"):
+                return "[]"
+            if args[0] == "api" and "/attestations/sha256:" in args[1]:
+                digest = args[1].split(":")[-1]
+                return json.dumps({"attestations": proofs.get(digest, [])})
+            if args[:2] == ("attestation", "verify") and "--source-digest" in args:
+                self.assertEqual(args[args.index("--source-digest") + 1], commit)
+                checks.append(args[2].name)
+            return self.github(*args)
+
+        signing.gh.side_effect = api
+        for arch in ("x64", "arm64"):
+            if arch == "arm64":
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    signing.finalize(REPO, VERSION, commit)
+                self.package(b"arm64 static", arch)
+                self.release = signing.Release(REPO, VERSION, self.hash, arch)
+            with tempfile.TemporaryDirectory() as d, contextlib.chdir(d):
+                self.attest()
+                self.release.publish("bundle")
+            if arch == "arm64":
+                with self.assertRaisesRegex(ValueError, "missing archive provenance"):
+                    signing.finalize(REPO, VERSION, commit)
+            proof = {"verified": self.hash}
+            proofs[self.hash] = [{"bundle": proof}]
+            self.approved[self.hash] = (json.dumps(proof) + "\n").encode()
+        with self.assertRaisesRegex(ValueError, "different build commit"):
+            signing.finalize(REPO, VERSION, "b" * 40)
+        with patch.dict(draft, body="unrelated draft"), self.assertRaisesRegex(ValueError, "unrelated draft"):
+            signing.finalize(REPO, VERSION, commit)
+        with patch.dict(self.files, extra=b"unexpected"), self.assertRaisesRegex(ValueError, "extra assets"):
+            signing.finalize(REPO, VERSION, commit)
+        with patch.object(signing, "audit_package", side_effect=lambda *_: draft.update(name="changed")):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                signing.finalize(REPO, VERSION, commit)
+        self.assertFalse(published)
+        checks.clear()
+        signing.finalize(REPO, VERSION, commit)
+        self.assertCountEqual(checks, [name for name in self.files if name.endswith((".tar.xz", ".tar.xz.asc"))])
+        signing.finalize(REPO, VERSION, commit)
+        self.assertEqual(published, [tag])
+
+    def test_reject_ambiguous_draft_and_existing_tag(self):
+        commit, tag = "a" * 40, self.release.tag
+        release = {"id": 45, "draft": True, "name": "test", "tag_name": tag,
+                   "prerelease": False, "target_commitish": commit,
+                   "body": f"<!-- node-static-build-service {tag} {commit} -->",
+                   "assets": [{"id": i, "name": str(i), "state": "uploaded", "size": 1,
+                               "digest": self.hash} for i in range(12)]}
+        signing.gh.side_effect = [json.dumps([[release], [release]])]
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            signing.finalize(REPO, VERSION, commit)
+        signing.gh.side_effect = [json.dumps([[release]])] * 2 + [json.dumps([{"ref": f"refs/tags/{tag}"}])]
+        with patch.object(signing, "audit_package"), self.assertRaisesRegex(ValueError, "tag already exists"):
+            signing.finalize(REPO, VERSION, commit)
 
     def test_audit_reports_failure_after_checking_later_pages_and_architectures(self):
         pages = [[{"draft": False, "tag_name": tag}] for tag in ("0.1.0", "node-v22.24.0", "node-v26.15.0")]

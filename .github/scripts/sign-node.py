@@ -65,26 +65,27 @@ def verify_gpg(archive, signature):
         return public
 
 
-def verify_identity(repo, subject_file, bundle, workflow="sign-node"):
+def verify_identity(repo, subject_file, bundle, workflow="sign-node", *, commit=None):
     # Authenticate the detached signature (including its public key) before
     # trusting it. Binding the name also prevents relabeling another version.
     identity = f"https://github.com/{repo}/.github/workflows/{workflow}.yml@refs/heads/main"
     subject = gh("attestation", "verify", subject_file, "--repo", repo, "--bundle", bundle,
                  "--cert-identity", identity, "--source-ref", "refs/heads/main",
-                 "--deny-self-hosted-runners", "--format", "json", "--jq",
+                 "--deny-self-hosted-runners", *(["--source-digest", commit] if commit else []),
+                 "--format", "json", "--jq",
                  ".[].verificationResult.statement.subject[].name")
     require(set(subject.splitlines()) == {subject_file.name}, "unexpected attestation subject")
 
 
-def verify_download(repo, archive, *, provenance):
+def verify_download(repo, archive, *, provenance, commit=None):
     signature = Path(f"{archive}.asc")
-    verify_identity(repo, signature, Path(f"{signature}.sigstore.json"))
+    verify_identity(repo, signature, Path(f"{signature}.sigstore.json"), commit=commit)
     public = verify_gpg(archive, signature)
     require(Path(f"{archive}.pub.asc").read_bytes() == public, "public key mismatch")
     digest = sha256(archive)
     check_metadata(archive, digest)
     if provenance:
-        if repo == REPOSITORY and LEGACY_X64.get(archive.name) == digest:
+        if not commit and repo == REPOSITORY and LEGACY_X64.get(archive.name) == digest:
             print(f"{archive.name}: pinned first release predates archive attestations")
         else:
             # Use the inline public bundles, keeping temporary signed URLs out of logs.
@@ -94,16 +95,35 @@ def verify_download(repo, archive, *, provenance):
             with tempfile.TemporaryDirectory() as directory:
                 proof = Path(directory) / "provenance.jsonl"
                 proof.write_text("".join(json.dumps(bundle) + "\n" for bundle in bundles))
-                verify_identity(repo, archive, proof, "publish-node")
+                verify_identity(repo, archive, proof, "publish-node", commit=commit)
     print(f"Verified {archive.name} ({digest})")
+
+
+def lookup(repo, tag, commit):
+    """The public tag endpoint omits drafts. A write-scoped caller sees both."""
+    require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "invalid repository")
+    require(tag.startswith("node-") and policy().allows_release(tag[5:]), "unapproved release")
+    require(re.fullmatch(r"[0-9a-f]{40}", commit), "expected the workflow commit")
+    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
+    matches = [item for page in pages for item in page if item["tag_name"] == tag]
+    require(len(matches) <= 1, f"ambiguous release for {tag}")
+    if not matches:
+        return None
+    release = matches[0]
+    require(release["prerelease"] is False, "unexpected prerelease")
+    if release["draft"]:
+        require(release["target_commitish"] == commit and
+                f"<!-- node-static-build-service {tag} {commit} -->" in release["body"],
+                f"{tag}: unrelated draft or different build commit. Resume the original run.")
+    return release
 
 
 class Release:
     def __init__(self, repo, version, expected, arch="x64"):
         require(arch in ("x64", "arm64"), "invalid architecture")
         require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "invalid repository")
-        require(policy().allows(version, verify=True), "invalid Node version")
-        self.can_sign = policy().allows(version)
+        require(policy().allows_release(version, verify=True), "invalid Node version")
+        self.can_sign = policy().allows_release(version)
         require(re.fullmatch(r"[0-9a-f]{64}", expected), "expected a lowercase SHA-256")
         self.repo, self.tag, self.expected = repo, f"node-{version}", expected
         self.archive = Path(f"{self.tag}-linux-{arch}.tar.xz")
@@ -114,10 +134,12 @@ class Release:
         self.outputs = [self.signature, self.bundle, self.public]
 
     def snapshot(self, release=None):
+        commit = os.getenv("NODE_STAGE_COMMIT")
         if release is None:
-            release = json.loads(gh("api", f"repos/{self.repo}/releases/tags/{self.tag}"))
-        require(release["tag_name"] == self.tag and not release["draft"] and not release["prerelease"],
-                "expected a published stable release")
+            release = (lookup(self.repo, self.tag, commit) if commit else
+                       json.loads(gh("api", f"repos/{self.repo}/releases/tags/{self.tag}")))
+        require(release and release["tag_name"] == self.tag and not release["prerelease"] and
+                (not release["draft"] or commit), "expected a stable release or a verified workflow draft")
         assets = {a["name"]: a for a in release["assets"]}
         require(len(assets) == len(release["assets"]), "duplicate release asset")
         for path in self.inputs + self.outputs:
@@ -196,7 +218,39 @@ def audit_package(repo, release, arch):
         gh("release", "download", tag, "--repo", repo, "--dir", directory, *options)
         for path in files:
             package.check(Path(directory) / path, assets)
-        verify_download(repo, Path(directory) / name, provenance=True)
+        verify_download(repo, Path(directory) / name, provenance=True,
+                        commit=release["target_commitish"] if release["draft"] else None)
+
+
+def finalize(repo, version, commit):
+    """Publish a new workflow draft only after authenticating all twelve files."""
+    tag = f"node-{version}"
+    release = lookup(repo, tag, commit)
+    require(release, f"{tag}: release missing")
+    if not release["draft"]:
+        print(f"{tag} is already public. The read-only audit checks existing releases.")
+        return
+    release_id = release["id"]
+    require(type(release_id) is int and release_id > 0, "invalid release id")
+    require(len(release["assets"]) == 12, f"{tag}: incomplete or extra assets")
+    for arch in ("x64", "arm64"):
+        audit_package(repo, release, arch)
+
+    # Refuse to publish changed assets or a replacement draft. Downloads can
+    # change download_count, so compare identifiers, digests and states.
+    def snapshot(item):
+        return (item["id"], item["draft"], item["name"], item["body"],
+                sorted((a["id"], a["name"], a["state"], a["size"], a["digest"]) for a in item["assets"]))
+
+    current = lookup(repo, tag, commit)
+    require(current and snapshot(current) == snapshot(release), f"{tag}: draft changed during verification")
+    refs = json.loads(gh("api", f"repos/{repo}/git/matching-refs/tags/{tag}"))
+    require(not any(ref["ref"] == f"refs/tags/{tag}" for ref in refs), f"{tag}: tag already exists")
+    published = json.loads(gh("api", "--method", "PATCH", f"repos/{repo}/releases/{release_id}",
+                              "-F", "draft=false", "-f", "make_latest=false"))
+    require(published["id"] == release_id and published["tag_name"] == tag and
+            not published["draft"] and not published["prerelease"], "unexpected publication result")
+    print(f"Published {tag} after verifying both architectures at {commit}")
 
 
 def audit(repo):
@@ -210,7 +264,7 @@ def audit(repo):
     for page in pages:
         for release in page:
             tag = release["tag_name"]
-            if release["draft"] or not tag.startswith("node-") or not rules.allows(tag[5:], verify=True):
+            if release["draft"] or not tag.startswith("node-") or not rules.allows_release(tag[5:], verify=True):
                 continue
             required.discard(tag)
             for arch in ("x64", "arm64"):
@@ -235,13 +289,22 @@ def audit(repo):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] in ("lookup", "finalize"):
+        repo, version, commit = os.environ["GITHUB_REPOSITORY"], sys.argv[2], os.environ["NODE_STAGE_COMMIT"]
+        if sys.argv[1] == "lookup":
+            release = lookup(repo, f"node-{version}", commit)
+            if release:
+                print(json.dumps(release))
+        else:
+            finalize(repo, version, commit)
+        return
     if sys.argv[1:] == ["audit"]:
         audit(os.environ["GITHUB_REPOSITORY"])
         return
     if len(sys.argv) == 3 and sys.argv[1] in ("verify", "verify-all"):
         archive = Path(sys.argv[2]).absolute()
-        match = re.fullmatch(r"node-(v[^-]+)-linux-(?:x64|arm64)\.tar\.xz", archive.name)
-        require(match and policy().allows(match[1], verify=True),
+        match = re.fullmatch(r"node-(v[^-]+(?:-r[0-9]+)?)-linux-(?:x64|arm64)\.tar\.xz", archive.name)
+        require(match and policy().allows_release(match[1], verify=True),
                 "expected the original archive name")
         verify_download(REPOSITORY, archive, provenance=sys.argv[1] == "verify-all")
         return

@@ -184,6 +184,7 @@ compile_node() {
   fi
   log "configure arguments: ${configure_args[*]}"
   ./configure "${configure_args[@]}"
+  python3 -B "$script_dir/node_icu.py"
 
   log "[4/5] compiling with JOBS=${JOBS}; compiler output goes to ${build_log}"
   if ! make -j"${JOBS}" install >"${build_log}" 2>&1; then

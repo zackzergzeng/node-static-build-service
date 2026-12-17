@@ -54,9 +54,10 @@ jobs:
           NODE_VERSION: ${{ inputs.version }}
           TARGET_ARCH: ${{ inputs.arch }}
           REPAIR: ${{ inputs.repair }}
+          NODE_STAGE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          python3 -B .github/scripts/node_policy.py version "$NODE_VERSION"
+          python3 -B .github/scripts/node_policy.py source "$NODE_VERSION"
           [[ "$TARGET_ARCH" == x64 || "$TARGET_ARCH" == arm64 ]]
           if [[ "$REPAIR" == true ]]; then
             # No local tar, so only verified remote metadata can be repaired.

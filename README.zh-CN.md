@@ -1,16 +1,23 @@
 # node-static-build-service
 
-一个常驻的 [Alpine](https://alpinelinux.org/) 3.22 容器。容器里的 busybox
-`crond` 按计划执行 `check-and-build.sh`：检查 [nodejs.org](https://nodejs.org/)
-上 `NODE_MAJOR`（默认 24）的最新正式版，如有需要就在本容器里从源码编译
-**完全静态链接** 的 `node`（架构跟随宿主机：x64 或 arm64）。
+[English](README.md) · [校验下载](#校验下载) · [自己构建](#上手) · [安全报告](SECURITY.md)
 
-没有 docker-in-docker，也不挂 `docker.sock`。编译在 musl 上进行，产物是纯静态的，
-宿主机是较老的发行版（例如 CentOS 7，只要 Docker 守护进程够新）也能使用。
+为 **Linux x64 和 ARM64** 提供非官方 Node.js® 运行时。完全静态链接的
+`bin/node` 适合纯 JavaScript 工具和批处理，无需系统动态加载器。
+**无法加载 `.node` 原生扩展。** 部署前还需确认 CPU、内核和应用依赖。
+随包的 npm 和 npx 是脚本，依赖 `/usr/bin/env` 和正确的 `PATH`。
+本构建不包含 TC39 Temporal API。
 
-`--fully-static` 会关闭 `dlopen`，编出来的 `node` **不能加载 native addon**。
+| 下载运行时 | 用 `uname -m` 选架构 | 解包前 |
+| --- | --- | --- |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` 选 `linux-x64`，`aarch64` 选 `linux-arm64` | 下载同一版本和架构的六个文件，在可信的 `main` 源码目录运行 [`verify-all`](#校验下载)。缺文件、缺证明或校验失败时请停止。 |
 
-English README: [README.md](README.md)。
+上表是版本示例。请先看[全部发布记录](https://github.com/zackzergzeng/node-static-build-service/releases)中有没有更新或安全修订。
+GitHub 的 **Latest** 指向构建服务自身，旧版 `0.1.0` 源码不含当前验签脚本。
+三个首发 x64 压缩包以固定摘要代替归档构建证明，仍须通过签名和签名身份验证。
+
+自行构建只需一个常驻的 Alpine 容器，默认定时检查 [nodejs.org](https://nodejs.org/)
+上的 Node 24，按宿主机架构从源码编译。无需挂载 Docker socket 或启动嵌套 Docker。
 
 ## 上手
 
@@ -90,6 +97,10 @@ tail -f data/logs/build-node-*-linux-*.log
 脚本默认按 CPU 核数和每个编译任务约 2 GiB 内存估算并行度，同时考虑宿主机内存与
 cgroup v1 或 v2 上限。内存紧张时可以通过 `JOBS=1` 手动覆盖。所有版本都传
 `--fully-static`，只有上游仍在帮助中列出 `--enable-static` 时才附加该参数。
+
+部分旧版本按文件系统返回的顺序链接 ICU。构建脚本会参照
+[Node.js #67206](https://github.com/nodejs/node/pull/67206) 对生成的 ICU 对象列表分组排序。
+这一步保留原始源码，已有序的列表保持原样。其他构建输入仍可能影响二进制摘要。
 
 固定编某个版本：
 
@@ -392,6 +403,14 @@ Node.js 官方源码的签名由构建阶段另行验证。
 GitHub 的手动运行菜单是静态配置，需要同步修改 [build-node.yml](.github/workflows/build-node.yml)
 中的 `major` 选项。CI 会核对顺序和内容。自托管的 `NODE_MAJOR` 和定制依赖 JSON 独立生效。
 
+已发包需要更新静态库时，先审核镜像和库版本。如果该 Node 源码仍是对应主版本的最新稳定版，
+可以在策略中把 `"rebuilds": {}` 改成例如 `"rebuilds": {"v24.24.0": 2}`。
+保留以前的记录，每个 PR 只递增一版。用完整源码版本试编译后，在默认分支选择该主版本，
+留空 `node_version` 运行，或等每日任务执行。新标签为 `node-v24.24.0-r2`，下载路径、
+包名和签名恢复用 `v24.24.0-r2`，上游源码和 `node --version` 仍为 `v24.24.0`。
+核验两种架构后需要重新部署新二进制。旧版保留可验签，禁止重新签发。
+上游发布新补丁后，新版本自动使用无后缀的标签。
+
 同一公开仓库内的 PR 如果改到了镜像、构建脚本或托管构建工作流，会为两种架构
 完整编译固定版本 `v26.13.1`。编译作业只有仓库读权限，解压并验证成品后上传
 Actions artifact，发布作业会跳过。
@@ -456,10 +475,15 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 
 ### 托管签名与补签
 
-编译作业在上传前将已通过烟测的压缩包 SHA-256 记入作业摘要。发布后，签名作业
-用该摘要核对线上原件，签名后清理临时私钥。
-工作流验签并确认证明有效后才上传三个签名相关文件。Release 刚出现时签名可能
-仍在执行。若签名失败，请重跑失败作业。
+新的托管 Release 先保存为草稿，绑定运行工作流的提交。编译作业在上传前将验收包的
+SHA-256 写入作业摘要。签名作业用该值核对远端原件，签名后清理临时私钥，确认签名和
+证明有效后才上传三个签名文件。最后一个发布作业重新下载 12 个附件，核验两个架构的
+GPG 签名，并确认压缩包和签名的证明都来自本次提交，然后公开 Release，保留项目的 Latest 指向。
+
+失败时请在临时产物保留期内到**原运行记录**重跑失败作业。新编译的摘要可能变化。
+遇到其他提交创建的草稿、已占用的标签、多余的附件或文件变更，发布会停止。
+清理前请人工核对草稿并保留原始验收证据。仓库级不可变发布建议等草稿流程经过实测、
+历史包修复策略确定后再开启。草稿机制仅适用于新建的托管 Release。
 
 每日只读巡检会检查支持范围内所有已发布版本的两种架构，逐个下载并核对 GitHub 摘要，
 执行与 `verify-all` 相同的验收，不运行下载的程序，也不会自动补签。查询异常和校验冲突
@@ -469,7 +493,7 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 若签名仍不完整且没有原始验收包，修复作业会提示手动补签。重新构建得到的不同摘要
 不能用于批准原包签名。
 
-补签历史版本时，维护者可在 **Actions → Sign static Node.js** 选择 `main`，
+给仍允许签发的公开版本补签时，维护者可在 **Actions → Sign static Node.js** 选择 `main`，
 填写精确版本号、架构和已验收构建记录中的压缩包 SHA-256（小写）。不要只凭待签名下载包
 自身提供的摘要批准签名。重试会核验并复用已有签名，补齐缺失的证明或公钥，发现
 冲突立即停止。补签和元数据修复都不会为旧包生成新的构建证明。
@@ -512,3 +536,8 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 静态 `node`，或公开发布预构建的服务镜像，需要自行遵守相应上游许可证。每个
 产物包已包含 Node.js 的 `LICENSE` 和一份 `NOTICE`（开启 npm 时还有
 `LICENSE.npm`）。更完整的说明见英文 README 的 License 一节。
+
+## 商标
+
+本项目独立维护，与 OpenJS Foundation 或 Node.js 项目无隶属关系，未获其背书。
+Node.js® 是 OpenJS Foundation 的注册商标。npm is a registered trademark of npm, Inc.

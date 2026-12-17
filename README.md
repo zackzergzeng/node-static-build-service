@@ -1,16 +1,25 @@
 # node-static-build-service
 
-A long-running [Alpine](https://alpinelinux.org/) 3.22 container that checks
-[nodejs.org](https://nodejs.org/) on a schedule and, when a new release of
-`NODE_MAJOR` appears, compiles a **fully static** `node` binary for the host
-architecture (x64 or arm64).
+[简体中文](README.zh-CN.md) · [Verify a download](#verifying-a-download) · [Build your own](#quick-start) · [Security](SECURITY.md)
 
-The build runs inside the service container itself. There is no
-docker-in-docker and no `docker.sock`. That means an older host (for example
-CentOS 7, with a new enough Docker daemon) can produce a binary that does not
-depend on the host libc.
+Unofficial builds of the Node.js® runtime for **Linux x64 and ARM64**.
+The fully static `bin/node` runs pure JavaScript without a system dynamic loader.
+**Native `.node` addons cannot load.** Check your application's dependencies,
+CPU and kernel before deployment. The bundled npm and npx are scripts requiring
+`/usr/bin/env` and a suitable `PATH`. This build omits the TC39 Temporal API.
 
-中文说明见 [README.zh-CN.md](README.zh-CN.md)。
+| Download a runtime | Architecture | Before extracting |
+| --- | --- | --- |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` → `linux-x64`, `aarch64` → `linux-arm64` | Get all six files for **one** target. Run [`verify-all`](#verifying-a-download) from a trusted checkout of `main`. Stop if any file or proof is missing or verification fails. |
+
+These are example tags. Check [all releases](https://github.com/zackzergzeng/node-static-build-service/releases)
+for newer builds and security updates. GitHub's **Latest** identifies the build service.
+Its `0.1.0` source predates the current verifier. The three original x64 archives
+use pinned digests in place of archive provenance and still require authenticated signatures.
+
+For a self-hosted build, one Alpine container checks [nodejs.org](https://nodejs.org/)
+on a schedule and compiles the selected version for its native architecture.
+No Docker socket or Docker-in-Docker is required.
 
 ## How it works
 
@@ -26,8 +35,12 @@ depend on the host libc.
 4. Extract a fresh source tree, apply any [dependency pins](#custom-dependency-versions),
    then run `./configure --fully-static`. Also pass `--enable-static` when
    upstream advertises it (Node 22). Corepack is left at
-   that Node.js version's own default unless `WITHOUT_COREPACK=1`. `make install` goes into a staging
-   directory. The script checks the version and confirms with `readelf` that
+   that Node.js version's own default unless `WITHOUT_COREPACK=1`.
+   On older releases the builder sorts generated ICU object lists to match
+   [Node.js #67206](https://github.com/nodejs/node/pull/67206). This step
+   leaves the source files untouched and removes one cause of different
+   binary hashes. Other inputs can still vary between builds.
+   `make install` goes into a staging directory. The script checks the version and confirms with `readelf` that
    `bin/node` has no dynamic interpreter and no `NEEDED` entries. The default
    package keeps `bin/` and `lib/` for the bundled package managers, plus
    upstream documentation, licenses and the community build notice.
@@ -468,6 +481,18 @@ Keep the static `major` dropdown in [build-node.yml](.github/workflows/build-nod
 in the same order as `tracked_majors`. CI checks this list and rejects invalid
 policies. Self-hosted `NODE_MAJOR` and custom dependency files remain independent.
 
+To replace a statically linked library in an already published build, review
+the new image and library pins first. For a source version still at the head
+of its tracked line, change `"rebuilds": {}` to e.g. `"rebuilds": {"v24.24.0": 2}`
+in the policy. Keep all previous entries. Increment a revision by one per PR.
+Test the exact upstream version as an artifact, then run the default branch
+with that major and an empty `node_version`, or wait for the daily run.
+The release tag becomes `node-v24.24.0-r2`. Use `v24.24.0-r2` in download paths,
+file names and signing recovery. The upstream source, `node --version` and
+Node.js release notes still refer to `v24.24.0`. Verify both architectures and
+redeploy the new binaries. Older revisions remain verifiable and cannot be
+signed again. A new upstream patch starts at its ordinary unsuffixed tag.
+
 Pull requests from a branch of the same public repository compile
 `v26.13.1` for both architectures when the PR changes the image, build scripts, or
 hosted build workflow. This run uploads each tested package as an artifact.
@@ -540,12 +565,23 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 
 ### Signing and recovery
 
-After publication the signing job checks the release against the SHA-256
-of the smoke-tested artifact, signs the original bytes and deletes its
-private key. It verifies the attestation and signature before attaching
-the three signing files. A release can briefly appear before signing ends.
-The compile job records the tested SHA-256 in its summary before artifact
-upload. If signing fails, rerun the failed job. Every daily check audits all published packages for the supported majors.
+New hosted releases start as drafts pinned to the workflow commit.
+The compile job records each tested SHA-256 in its summary. The signing job
+checks the uploaded bytes against that digest, signs them and deletes its
+temporary private key. It verifies the signature and attestation before
+attaching the three signing files. The final job downloads all twelve assets,
+verifies both OpenPGP signatures and both sets of workflow attestations
+against the build commit, then publishes the draft with `--latest=false`.
+
+If a step fails, rerun failed jobs in the **original run** while its artifacts
+are available. A fresh build can have a different digest. A draft for a different
+commit, a pre-existing tag, extra assets or a changed file stops publication.
+Inspect the draft and preserve the original evidence before any manual cleanup.
+Keep repository-wide immutable releases off until you have exercised the
+draft workflow and decided how to handle legacy metadata repairs. This
+staging rule applies to new hosted releases only.
+
+Every daily check audits all published packages for the supported majors.
 An independent read-only job checks GitHub digests and runs the equivalent
 of `verify-all`. It never signs, repairs or executes downloads. Lookup
 errors and conflicts exclude only the affected version and architecture.
@@ -557,7 +593,7 @@ incomplete and the original tested artifact is unavailable, the repair
 reports that manual signing is required. A different rebuild cannot authorize
 a signature for the remote original.
 
-For an older build, maintainers can run **Actions → Sign static Node.js**
+For an eligible published build, maintainers can run **Actions → Sign static Node.js**
 on `main`. Supply the exact Node version, architecture and lowercase archive SHA-256
 from a previously verified build. Never approve a hash based solely on the
 download being signed. A retry verifies and reuses an existing signature,
@@ -653,3 +689,9 @@ follow their own licenses:
   for contained software with the image publisher. Shipping this source tree
   and letting users build the image themselves is the simpler path for an
   initial release.
+
+## Trademarks
+
+This independent project is not affiliated with or endorsed by the OpenJS Foundation
+or the Node.js project. Node.js® is a registered trademark of the OpenJS Foundation.
+npm is a registered trademark of npm, Inc.
