@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Pin the Alpine image and the complete musl APK revision. Test platform
+  overrides without publishing, check cached outputs against the builder
+  and record the static libraries and their notices in new archives.
+
 - The hosted release policy defines tracked majors, historical verification
   lines and the exact PR regression version. CI checks the dispatch menu.
 - Standard builds include `dependencies.json`, `build-info.json` and a

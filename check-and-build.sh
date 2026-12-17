@@ -393,6 +393,11 @@ set_output_owner() {
 
 cache_matches_options() {
   [[ -x "${final_dir}/bin/node" ]] || return 1
+  # Never call an old static binary up to date after rebuilding the image.
+  if [[ -f /etc/node-static-platform.json ]]; then
+    python3 -B "$script_dir/node_platform.py" check "$final_dir" ||
+      die "cache platform or notices changed or missing. Keep $final_dir and select a fresh BUILD_DATA_DIR or OUTPUT_ROOT"
+  fi
   if [[ -n "$deps_plan" ]]; then
     deps_tool verify "$final_dir" --node "$version" <<< "$deps_plan" || die "custom cache verification failed"
     return 0
@@ -415,6 +420,10 @@ cache_complete() {
   fi
   [[ -f "$package" && -s "$package" && ! -L "$package" ]] || die "invalid cached archive: $package"
   hash="$(file_sha "$package")" || die "cannot read $package"
+  if [[ -f /etc/node-static-platform.json ]] &&
+     ! tar -xJOf "$package" "$name/platform.json" | cmp -s - /etc/node-static-platform.json; then
+    die "archived platform changed or missing. Keep $package and select a fresh BUILD_DATA_DIR or OUTPUT_ROOT"
+  fi
   if [[ -n "$deps_plan" ]] && ! tar -xJOf "$package" "$name/DEPENDENCIES.json" | cmp -s - "$final_dir/DEPENDENCIES.json"; then
     die "dependency record in $package does not match the installed custom build"
   fi
@@ -488,6 +497,9 @@ if [[ "$LIST_DEPS" == 0 && "$CHECK_ONLY" == 0 ]] && cache_matches_options; then
 fi
 
 if [[ "$LIST_DEPS" == 0 && "$CHECK_ONLY" == 0 ]]; then
+  if [[ -e "$package.asc" || -L "$package.asc" ]]; then
+    die "refusing to replace signed output. Keep $package and select a fresh BUILD_DATA_DIR or OUTPUT_ROOT"
+  fi
   check_space build
   check_log_path "$LOG_DIR/build-$name.log"
   [[ -f /etc/alpine-release ]] || die "the build must run inside Alpine Linux (the service image)"
@@ -552,6 +564,7 @@ prune_output
 cd "${WORK_DIR}"
 
 add_distribution_files "${staging}"
+python3 -B "$script_dir/node_platform.py" package "$staging"
 assert_package_complete "${staging}"
 verify_static
 if [[ -n "$deps_plan" ]]; then

@@ -77,11 +77,45 @@ default `UTC`). Common environment variables:
 | `KEYRING_MAX_AGE_DAYS` | `7` | Refresh the cached keyring after this many days; keep the cache if a refresh fails |
 | `KEEP_SOURCE` | `0` | Set to `1` to keep the source tarball after a successful build |
 | `OUTPUT_UID` / `OUTPUT_GID` | empty | `chown` finished artifacts to this owner |
-Image-build argument:
+
+### Alpine and musl security updates
+
+Image-build arguments
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
+| `ALPINE_VERSION` | See [Dockerfile](Dockerfile) | Alpine branch and multi-architecture index digest |
+| `MUSL_VERSION` | See [Dockerfile](Dockerfile) | Exact Alpine package version for both `musl` and `musl-dev`, including `-rN` |
 | `APK_MIRROR` | `dl-cdn.alpinelinux.org` | apk mirror used **only** during `docker build`. Example for mainland China: `--build-arg APK_MIRROR=mirrors.tuna.tsinghua.edu.cn` |
+
+For Compose, copy the variables you need from [`.env.example`](.env.example)
+into a local `.env` file and uncomment them. Keep the two pins compatible.
+The Node dependency JSON is read later, after the image has been built.
+
+```sh
+docker compose --env-file .env config
+docker compose --env-file .env build --pull --no-cache
+docker compose --env-file .env up -d --force-recreate
+docker exec node-static-build cat /etc/node-static-platform.json
+```
+
+For plain Docker, pass both `--build-arg ALPINE_VERSION=...` and
+`--build-arg MUSL_VERSION=...` to `docker build`. For hosted releases, change the
+two `ARG` defaults in **Dockerfile** by PR. Get the index digest with
+`docker buildx imagetools inspect alpine:3.24`. A package revision must exist
+in the selected branch's main repository for **both** x86_64 and aarch64.
+Alpine sometimes removes superseded revisions. A missing pin fails the build.
+Add the reviewed [license text](.github/scripts/licenses) for a new upstream
+musl version. Alpine backports security changes in its `-rN` package revisions.
+
+In **Build static Node.js → Run workflow**, test a candidate with an exact
+`node_version` and optional `alpine_version` and `musl_version`. Overrides only
+produce test artifacts. Check the package's `platform.json` against the
+[Alpine security database](https://secdb.alpinelinux.org/).
+Updating a host library or rebuilding the image alone cannot patch a static
+executable. Recompile Node and redeploy it. For the same Node version, choose
+a fresh `BUILD_DATA_DIR` in Compose or use a new `/data` volume. A platform change
+or missing record stops cache reuse and preserves signed downloads.
 
 ## Manual commands
 
@@ -283,9 +317,12 @@ ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE node-v24.22.3
 
 ### Standard package records
 
-New standard builds include three JSON files inside the archive, covered
+New standard builds include the following JSON files inside the archive, covered
 by its checksum and signature. Existing downloads are unchanged.
 
+- `platform.json` records the Alpine image and actual musl, development and
+  GCC package revisions. Local and custom builds include it too, alongside
+  the selected musl and GCC notices in `licenses/`.
 - `dependencies.json` lists bundled versions, runtime values, and installed
   npm and Corepack packages. `source_only` identifies components seen only
   in the sources.

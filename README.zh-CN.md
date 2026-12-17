@@ -41,6 +41,34 @@ docker build --build-arg APK_MIRROR=mirrors.tuna.tsinghua.edu.cn -t node-static-
 [README.md](README.md)。容器定时任务只负责构建。需要签名、上传或发送通知时，
 请在 Linux 宿主机运行 [release.sh](release.sh)，参见[分发产物](#分发产物)。
 
+### 更新 Alpine 和 musl
+
+本项目在 GitHub 托管的构建使用 [Dockerfile](Dockerfile) 中两个 `ARG` 的默认值。通过
+PR 修改 `ALPINE_VERSION`（版本加多架构镜像索引摘要）和 `MUSL_VERSION`
+（完整 APK 版本，含 `-rN`）。后者同时约束 `musl` 和提供静态库的 `musl-dev`。
+Alpine 会在包修订号中回移安全补丁。请对照 [Alpine 安全数据库](https://secdb.alpinelinux.org/)
+确认修复版本，并确认同一分支的 x86_64、aarch64 主仓库均有对应包。
+旧修订下架时构建会报错。更换 musl 上游版本时要核对并添加[对应版权文本](.github/scripts/licenses)。
+
+自建时把 [`.env.example`](.env.example) 所需行复制到本地 `.env` 并取消注释。
+这些参数在镜像构建阶段读取，Node 依赖 JSON 在容器启动后才生效。
+
+```sh
+docker compose --env-file .env config
+docker compose --env-file .env build --pull --no-cache
+docker compose --env-file .env up -d --force-recreate
+docker exec node-static-build cat /etc/node-static-platform.json
+```
+
+直接用 Docker 时将 `--build-arg ALPINE_VERSION=...` 和 `--build-arg MUSL_VERSION=...`
+传给 `docker build`。用 `docker buildx imagetools inspect alpine:3.24` 查询索引摘要。
+在 GitHub 的 **Build static Node.js → Run workflow** 填写精确的 `node_version`，
+即可试用 `alpine_version` 或 `musl_version`。覆盖参数的任务只上传测试产物。
+
+升级宿主机库或重建镜像后还要重新编译和部署 Node。相同 Node 版本请给 Compose
+指定新的 `BUILD_DATA_DIR`，或给 Docker 换新的 `/data` 卷。构建环境变化或旧包缺少
+记录时，脚本会停止复用旧缓存，保留原来的签名文件。
+
 ## 常用操作
 
 ```sh
@@ -242,8 +270,10 @@ ls node-v24.22.3-linux-x64/bin/npm node-v24.22.3-linux-x64/LICENSE
 
 ### 标准包内的构建记录
 
-新构建的标准包根目录多出三份文件，随压缩包一起校验和签名。已发布的包保持原样。
+新构建的标准包根目录包含以下记录，随压缩包一起校验和签名。已发布的包保持原样。
 
+- `platform.json` 记录 Alpine 镜像、musl、开发包和 GCC 运行库的实际版本，包括 APK
+  修订号。本地精简包和自定义包也会保留这份记录和 `licenses/` 中的 musl 与 GCC 声明。
 - `dependencies.json` 记录源码依赖、实际运行版本和随 npm、Corepack 安装的各级包。
   `source_only` 标记只能在源码中确认的组件。
 - `build-info.json` 记录源码和二进制的 SHA-256、源码验签结果、目标架构、基础镜像、
