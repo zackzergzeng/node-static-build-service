@@ -22,7 +22,7 @@ on:
         options: [x64, arm64]
         default: x64
       version:
-        description: Published Node version (vX.Y.Z)
+        description: Approved package version (vX.Y.Z or vX.Y.Z-rN)
         required: true
         type: string
       sha256:
@@ -54,6 +54,7 @@ jobs:
     env:
       NODE_VERSION: ${{ inputs.version }}
       NODE_ARCH: ${{ inputs.arch }}
+      NODE_STAGE_COMMIT: ${{ github.sha }}
       ARCHIVE_SHA256: ${{ inputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

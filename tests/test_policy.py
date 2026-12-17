@@ -74,6 +74,38 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(Policy(FUTURE).allows("v22.0.1", verify=True))
         self.assertFalse(Policy(FUTURE).allows("v22.0.1"))
 
+    def test_revisions_apply_to_one_upstream_and_both_architectures(self):
+        node = "v24.0.1"
+        pins = {**FUTURE, "rebuilds": {node: 2}}
+        rules = Policy(pins)
+        rules.check_transition(Policy(FUTURE))
+        rules.check_transition(rules)
+        self.config.write_text(json.dumps(pins))
+        self.assertEqual(self.call(self.plan + ["--majors", "24,28"]),
+                         "v24.0.1-r2 x64\nv24.0.1-r2 arm64\nv28.0.1 x64\nv28.0.1 arm64\n")
+        source = [sys.executable, self.scripts / "node_policy.py", "source"]
+        self.assertEqual(self.call(source + [node + "-r2"]).strip(), node)
+        self.assertFalse(rules.allows_release(node))
+        self.assertTrue(rules.allows_release(node, verify=True))
+        self.assertTrue(rules.allows_release(node + "-r2"))
+        self.assertEqual(rules.target("v24.0.2"), "v24.0.2")
+        self.call(self.publish + [node], error="approved package")
+        for suffix in ("-r1", "-r0", "-r02", "-r3", "-r2-r2", "-r2\n", "-rc.1", "-r"):
+            with self.subTest(suffix=suffix):
+                self.assertFalse(rules.allows_release(node + suffix, verify=True))
+                self.call(self.publish + [node + suffix], error="approved package")
+        for mapping in ({}, {node: 4}, {"v22.0.0": 2}, {node: 2, "v22.1.1": 2}):
+            with self.subTest(mapping=mapping), self.assertRaisesRegex(ValueError, "increment"):
+                Policy({**FUTURE, "rebuilds": mapping}).check_transition(rules)
+        next_rules = Policy({**FUTURE, "rebuilds": {node: 3}})
+        next_rules.check_transition(rules)
+        self.assertTrue(next_rules.allows_release(node + "-r2", verify=True))
+        self.assertFalse(next_rules.allows_release(node + "-r2"))
+        for mapping in ([], None, {"v20.0.0": 2}, {"v24.0.1-rc.1": 2},
+                        *({node: v} for v in (1, 0, "2", 2.0, True, 10000))):
+            with self.subTest(mapping=mapping), self.assertRaises(ValueError):
+                Policy({**FUTURE, "rebuilds": mapping})
+
     def test_invalid_files_stop_planning_and_publication(self):
         self.config.unlink()
         for content in (None, "{", "{}", '{"a":1,"a":2}', '{"tracked_majors": [28]}'):

@@ -468,6 +468,18 @@ Keep the static `major` dropdown in [build-node.yml](.github/workflows/build-nod
 in the same order as `tracked_majors`. CI checks this list and rejects invalid
 policies. Self-hosted `NODE_MAJOR` and custom dependency files remain independent.
 
+To replace a statically linked library in an already published build, review
+the new image and library pins first. For a source version still at the head
+of its tracked line, change `"rebuilds": {}` to e.g. `"rebuilds": {"v24.24.0": 2}`
+in the policy. Keep all previous entries. Increment a revision by one per PR.
+Test the exact upstream version as an artifact, then run the default branch
+with that major and an empty `node_version`, or wait for the daily run.
+The release tag becomes `node-v24.24.0-r2`. Use `v24.24.0-r2` in download paths,
+file names and signing recovery. The upstream source, `node --version` and
+Node.js release notes still refer to `v24.24.0`. Verify both architectures and
+redeploy the new binaries. Older revisions remain verifiable and cannot be
+signed again. A new upstream patch starts at its ordinary unsuffixed tag.
+
 Pull requests from a branch of the same public repository compile
 `v26.13.1` for both architectures when the PR changes the image, build scripts, or
 hosted build workflow. This run uploads each tested package as an artifact.
@@ -540,12 +552,23 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 
 ### Signing and recovery
 
-After publication the signing job checks the release against the SHA-256
-of the smoke-tested artifact, signs the original bytes and deletes its
-private key. It verifies the attestation and signature before attaching
-the three signing files. A release can briefly appear before signing ends.
-The compile job records the tested SHA-256 in its summary before artifact
-upload. If signing fails, rerun the failed job. Every daily check audits all published packages for the supported majors.
+New hosted releases start as drafts pinned to the workflow commit.
+The compile job records each tested SHA-256 in its summary. The signing job
+checks the uploaded bytes against that digest, signs them and deletes its
+temporary private key. It verifies the signature and attestation before
+attaching the three signing files. The final job downloads all twelve assets,
+verifies both OpenPGP signatures and both sets of workflow attestations
+against the build commit, then publishes the draft with `--latest=false`.
+
+If a step fails, rerun failed jobs in the **original run** while its artifacts
+are available. A fresh build can have a different digest. A draft for a different
+commit, a pre-existing tag, extra assets or a changed file stops publication.
+Inspect the draft and preserve the original evidence before any manual cleanup.
+Keep repository-wide immutable releases off until you have exercised the
+draft workflow and decided how to handle legacy metadata repairs. This
+staging rule applies to new hosted releases only.
+
+Every daily check audits all published packages for the supported majors.
 An independent read-only job checks GitHub digests and runs the equivalent
 of `verify-all`. It never signs, repairs or executes downloads. Lookup
 errors and conflicts exclude only the affected version and architecture.
@@ -557,7 +580,7 @@ incomplete and the original tested artifact is unavailable, the repair
 reports that manual signing is required. A different rebuild cannot authorize
 a signature for the remote original.
 
-For an older build, maintainers can run **Actions → Sign static Node.js**
+For an eligible published build, maintainers can run **Actions → Sign static Node.js**
 on `main`. Supply the exact Node version, architecture and lowercase archive SHA-256
 from a previously verified build. Never approve a hash based solely on the
 download being signed. A retry verifies and reuses an existing signature,

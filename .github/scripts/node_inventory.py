@@ -25,6 +25,7 @@ def build_info(node, arch, source_hash, binary_hash, skip_gpg, flags):
     platform = read_json(node_platform.IMAGE_RECORD)
     return {
         "node": node, "platform": "linux", "arch": arch,
+        "package_version": os.getenv("NODE_PACKAGE_VERSION") or node,
         "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "builder_revision": revision,
         "source": {"name": f"node-{node}.tar.gz", "sha256": source_hash,
@@ -59,7 +60,8 @@ def spdx(info, deps):
     """SPDX 2.3 package-level inventory. Source-only inputs are labeled separately."""
     packages, links = [], []
     node = info["node"]
-    name = f"node-{node}-linux-{info['arch']}"
+    version = info.get("package_version", node)
+    name = f"node-{version}-linux-{info['arch']}"
     identity = hashlib.sha256(json.dumps([info, deps], sort_keys=True).encode()).hexdigest()
 
     def package(key, title, version, *, location="NOASSERTION", comment=None, npm=False):
@@ -82,7 +84,7 @@ def spdx(info, deps):
     def link(a, relation, b):
         links.append({"spdxElementId": a, "relationshipType": relation, "relatedSpdxElement": b})
 
-    product = package("distribution", name, node[1:])
+    product = package("distribution", name, version[1:])
     link("SPDXRef-DOCUMENT", "DESCRIBES", product)
     source = package("source", "node", node[1:],
                      location=f"https://nodejs.org/dist/{node}/node-{node}.tar.gz")
@@ -137,6 +139,8 @@ def check(root, node, arch):
     info = read_json(root / "build-info.json")
     require(info["node"] == node and info["arch"] == arch and info["platform"] == "linux",
             "incorrect build target")
+    require(info.get("package_version", node) == (os.getenv("NODE_PACKAGE_VERSION") or node),
+            "incorrect package revision")
     require(info["source"]["name"] == f"node-{node}.tar.gz" and info["source"]["gpg_verified"] is True
             and re.fullmatch("[a-f0-9]{64}", info["source"]["sha256"]), "unverified source archive")
     require(info["binary_sha256"] == sha256(root / "bin/node"), "incorrect node binary digest")
