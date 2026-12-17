@@ -539,7 +539,12 @@ if doc["concurrency"]["group"] != (
 ):
     raise SystemExit("fixed-version builds and scheduled releases must queue separately per ref")
 
-jobs = doc["jobs"]
+jobs = dict(doc["jobs"])
+native = jobs.pop("native")
+if (on["pull_request"] or native["name"] != "Native build verification" or
+        native["needs"] != ["plan", "compile"] or native["permissions"] != {} or
+        "always()" not in native["if"] or "github.event_name == 'pull_request'" not in native["if"]):
+    raise SystemExit("the native status must run after both jobs including failures and docs-only PRs")
 if "github.event.pull_request.head.repo.full_name == github.repository" not in jobs["plan"]["if"]:
     raise SystemExit("the PR verification job must only run for same-repository changes")
 if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
