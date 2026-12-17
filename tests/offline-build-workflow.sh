@@ -552,7 +552,7 @@ if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
 resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
 if "node_policy.py regression" not in resolve["run"]:
     raise SystemExit("PR regression build must use the original failing Node version")
-if list(jobs) != ["plan", "compile", "release", "audit", "timings"]:
+if list(jobs) != ["plan", "compile", "release", "finalize", "audit", "timings"]:
     raise SystemExit(f"jobs are {list(jobs)}")
 timings = jobs["timings"]
 if (timings["permissions"] != {"contents": "read", "actions": "read"} or
@@ -621,9 +621,19 @@ if (set(sign_doc["on"]) != {"workflow_call", "workflow_dispatch"} or
     raise SystemExit("signing workflow must be isolated and limited to public main")
 if jobs["plan"]["permissions"] != {"contents": "read"}:
     raise SystemExit("plan is not read-only")
+finalize = jobs["finalize"]
+if (finalize["permissions"] != {"contents": "write", "attestations": "read"} or
+        finalize["needs"] != ["plan", "release"] or
+        any(guard not in finalize["if"] for guard in (
+            "!cancelled()", "needs.release.result != 'skipped'", "github.event.repository.private == false",
+            "github.ref == 'refs/heads/main'", "github.event.repository.default_branch == 'main'",
+            "github.event_name != 'pull_request'", "!inputs.node_version")) or
+        "sign-node.py finalize" not in run_text(finalize) or
+        "NODE_STAGE_COMMIT" not in publish_text or "NODE_STAGE_COMMIT" not in sign_text):
+    raise SystemExit("finalization must be limited to approved builds of the public default branch")
 audit = jobs["audit"]
 if (audit["permissions"] != {"contents": "read", "attestations": "read"} or
-        audit["needs"] != ["plan", "release"] or "!cancelled()" not in audit["if"] or
+        audit["needs"] != ["plan", "release", "finalize"] or "!cancelled()" not in audit["if"] or
         "github.event_name != 'pull_request'" not in audit["if"] or "!inputs.node_version" not in audit["if"] or
         "needs.plan.outputs.failures" not in text or "sign-node.py audit" not in run_text(audit) or
         "--error-list" not in run_text(jobs["plan"])):

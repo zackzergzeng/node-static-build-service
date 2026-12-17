@@ -16,6 +16,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Check reviewed revision increments
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE:.github/scripts/release-policy.json" > "$RUNNER_TEMP/previous-policy.json"
+          python3 -B .github/scripts/node_policy.py transition "$RUNNER_TEMP/previous-policy.json"
       - name: ShellCheck
         uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
         env:
@@ -34,6 +42,7 @@ jobs:
           python3 -B tests/test_storage.py
           bash tests/release-host.sh
           python3 -B tests/test_policy.py
+          python3 -B tests/test_repository_settings.py
           bash tests/protect-main.sh
           python3 -B tests/test_inventory.py
           python3 -B tests/test_platform.py

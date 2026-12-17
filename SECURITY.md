@@ -2,11 +2,37 @@
 
 ## Reporting a vulnerability
 
-Please do not open a public issue for security reports.
+Use [Report a vulnerability](https://github.com/zackzergzeng/node-static-build-service/security/advisories/new)
+when GitHub private reporting is available. Include the affected version, architecture,
+verification status, impact and a minimal reproduction **only in a private report**.
+Use the [Node.js security process](https://github.com/nodejs/node/security/policy)
+for vulnerabilities in upstream Node.js itself.
 
-Report vulnerabilities privately through GitHub's private vulnerability
-reporting:
-<https://github.com/zackzergzeng/node-static-build-service/security/advisories/new>
+If the private form is unavailable, ask the maintainer to enable it or provide a private
+channel. A public request should say only “Please enable private security reporting”.
+Do not include the affected component, vulnerability details, logs, personal contact
+details or proof of concept. Wait for a private channel before sharing details.
+
+发现安全问题请优先使用上面的私密报告入口。若打不开，只请求维护者开启私密报告，
+切勿在公开 issue 中透露受影响的组件、细节、日志或个人联系方式。
+
+## Repository administrators
+
+In **Settings → Advanced Security → Private vulnerability reporting**, choose **Enable**.
+Check that a non-maintainer can see the report button and that notifications are monitored.
+Keep recovery codes offline and protect maintainer access with a passkey or hardware key.
+
+The following optional commands use Python 3 and GitHub CLI on an administrator's
+workstation. They target only `zackzergzeng/node-static-build-service`. Preview first.
+The apply command enables private reporting, adds missing topics without deleting
+existing ones, and updates only the original or empty description. It reads back
+the settings. A GitHub App without administration access can return HTTP 403.
+Do not put an administrator token in the builder or Actions.
+
+```sh
+python3 .github/scripts/repository-settings.py
+python3 .github/scripts/repository-settings.py --apply
+```
 
 ## What this project does and does not do
 
