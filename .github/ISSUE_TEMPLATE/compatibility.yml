@@ -1,0 +1,41 @@
+name: Build or runtime issue / 构建或运行问题
+description: Report a reproducible build, download or runtime problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For vulnerabilities, follow the [security policy](https://github.com/zackzergzeng/node-static-build-service/security/policy).
+        Remove tokens, webhook URLs, private registry details, credentials and personal data.
+        请勿公开漏洞细节、令牌、私有仓库地址、个人信息或完整的环境变量。
+  - type: input
+    id: build
+    attributes:
+      label: Archive name or builder commit / 文件名或构建提交
+      placeholder: node-v24.24.0-linux-arm64.tar.xz
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Architecture, distribution and kernel / 架构、发行版和内核
+      description: Include Docker and Compose versions for a self-hosted build.
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Stage / 出错环节
+      options:
+        - Download or verification
+        - Build or packaging
+        - Runtime
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction and results / 最小复现与结果
+      description: Include expected and actual results, verification status and any native addons. Use only redacted log excerpts.
+    validations:
+      required: true

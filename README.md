@@ -1,16 +1,25 @@
 # node-static-build-service
 
-A long-running [Alpine](https://alpinelinux.org/) 3.22 container that checks
-[nodejs.org](https://nodejs.org/) on a schedule and, when a new release of
-`NODE_MAJOR` appears, compiles a **fully static** `node` binary for the host
-architecture (x64 or arm64).
+[简体中文](README.zh-CN.md) · [Verify a download](#verifying-a-download) · [Build your own](#quick-start) · [Security](SECURITY.md)
 
-The build runs inside the service container itself. There is no
-docker-in-docker and no `docker.sock`. That means an older host (for example
-CentOS 7, with a new enough Docker daemon) can produce a binary that does not
-depend on the host libc.
+Unofficial builds of the Node.js® runtime for **Linux x64 and ARM64**.
+The fully static `bin/node` runs pure JavaScript without a system dynamic loader.
+**Native `.node` addons cannot load.** Check your application's dependencies,
+CPU and kernel before deployment. The bundled npm and npx are scripts requiring
+`/usr/bin/env` and a suitable `PATH`. This build omits the TC39 Temporal API.
 
-中文说明见 [README.zh-CN.md](README.zh-CN.md)。
+| Download a runtime | Architecture | Before extracting |
+| --- | --- | --- |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` → `linux-x64`, `aarch64` → `linux-arm64` | Get all six files for **one** target. Run [`verify-all`](#verifying-a-download) from a trusted checkout of `main`. Stop if any file or proof is missing or verification fails. |
+
+These are example tags. Check [all releases](https://github.com/zackzergzeng/node-static-build-service/releases)
+for newer builds and security updates. GitHub's **Latest** identifies the build service.
+Its `0.1.0` source predates the current verifier. The three original x64 archives
+use pinned digests in place of archive provenance and still require authenticated signatures.
+
+For a self-hosted build, one Alpine container checks [nodejs.org](https://nodejs.org/)
+on a schedule and compiles the selected version for its native architecture.
+No Docker socket or Docker-in-Docker is required.
 
 ## How it works
 
@@ -676,3 +685,9 @@ follow their own licenses:
   for contained software with the image publisher. Shipping this source tree
   and letting users build the image themselves is the simpler path for an
   initial release.
+
+## Trademarks
+
+This independent project is not affiliated with or endorsed by the OpenJS Foundation
+or the Node.js project. Node.js® is a registered trademark of the OpenJS Foundation.
+npm is a registered trademark of npm, Inc.

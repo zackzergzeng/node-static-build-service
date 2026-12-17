@@ -1,16 +1,23 @@
 # node-static-build-service
 
-一个常驻的 [Alpine](https://alpinelinux.org/) 3.22 容器。容器里的 busybox
-`crond` 按计划执行 `check-and-build.sh`：检查 [nodejs.org](https://nodejs.org/)
-上 `NODE_MAJOR`（默认 24）的最新正式版，如有需要就在本容器里从源码编译
-**完全静态链接** 的 `node`（架构跟随宿主机：x64 或 arm64）。
+[English](README.md) · [校验下载](#校验下载) · [自己构建](#上手) · [安全报告](SECURITY.md)
 
-没有 docker-in-docker，也不挂 `docker.sock`。编译在 musl 上进行，产物是纯静态的，
-宿主机是较老的发行版（例如 CentOS 7，只要 Docker 守护进程够新）也能使用。
+为 **Linux x64 和 ARM64** 提供非官方 Node.js® 运行时。完全静态链接的
+`bin/node` 适合纯 JavaScript 工具和批处理，无需系统动态加载器。
+**无法加载 `.node` 原生扩展。** 部署前还需确认 CPU、内核和应用依赖。
+随包的 npm 和 npx 是脚本，依赖 `/usr/bin/env` 和正确的 `PATH`。
+本构建不包含 TC39 Temporal API。
 
-`--fully-static` 会关闭 `dlopen`，编出来的 `node` **不能加载 native addon**。
+| 下载运行时 | 用 `uname -m` 选架构 | 解包前 |
+| --- | --- | --- |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` 选 `linux-x64`，`aarch64` 选 `linux-arm64` | 下载同一版本和架构的六个文件，在可信的 `main` 源码目录运行 [`verify-all`](#校验下载)。缺文件、缺证明或校验失败时请停止。 |
 
-English README: [README.md](README.md)。
+上表是版本示例。请先看[全部发布记录](https://github.com/zackzergzeng/node-static-build-service/releases)中有没有更新或安全修订。
+GitHub 的 **Latest** 指向构建服务自身，旧版 `0.1.0` 源码不含当前验签脚本。
+三个首发 x64 压缩包以固定摘要代替归档构建证明，仍须通过签名和签名身份验证。
+
+自行构建只需一个常驻的 Alpine 容器，默认定时检查 [nodejs.org](https://nodejs.org/)
+上的 Node 24，按宿主机架构从源码编译。无需挂载 Docker socket 或启动嵌套 Docker。
 
 ## 上手
 
@@ -525,3 +532,8 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 静态 `node`，或公开发布预构建的服务镜像，需要自行遵守相应上游许可证。每个
 产物包已包含 Node.js 的 `LICENSE` 和一份 `NOTICE`（开启 npm 时还有
 `LICENSE.npm`）。更完整的说明见英文 README 的 License 一节。
+
+## 商标
+
+本项目独立维护，与 OpenJS Foundation 或 Node.js 项目无隶属关系，未获其背书。
+Node.js® 是 OpenJS Foundation 的注册商标。npm is a registered trademark of npm, Inc.
