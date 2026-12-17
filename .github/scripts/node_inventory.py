@@ -107,6 +107,9 @@ def spdx(info, deps):
             link(product, "DEPENDS_ON", ref)
     for i, pkg in enumerate(deps["installed"]):
         ref = package(f"npm-{i}", pkg["name"], pkg["version"], comment=pkg["path"], npm=True)
+        reviewed = node_platform.NPM_NOTICES.get((pkg["name"], pkg["version"]))
+        if reviewed and pkg["path"].startswith("lib/node_modules/npm/node_modules/"):
+            packages[-1]["licenseDeclared"] = reviewed
         link(product, "CONTAINS", ref)
     return {
         "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",

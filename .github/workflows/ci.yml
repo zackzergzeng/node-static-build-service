@@ -47,6 +47,8 @@ jobs:
           bash tests/protect-main.sh
           python3 -B tests/test_inventory.py
           python3 -B tests/test_platform.py
+          python3 -B tests/test_platform_updates.py
+          python3 -B tests/test_native_gate.py
           python3 -B tests/test_timings.py
           python3 -B tests/test_signing.py
 

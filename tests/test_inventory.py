@@ -99,6 +99,17 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "binary digest"):
             package.check(*self.args)
 
+    def test_supplemental_licenses_in_spdx_match_exact_versions(self):
+        info = package.read_json(self.root / "build-info.json")
+        deps = package.read_json(self.root / "dependencies.json")
+        deps["installed"] = [
+            {"name": "spdx-exceptions", "version": version,
+             "path": "lib/node_modules/npm/node_modules/spdx-exceptions"}
+            for version in ("2.5.0", "2.6.0")]
+        declared = [p["licenseDeclared"] for p in package.spdx(info, deps)["packages"]
+                    if p["name"] == "spdx-exceptions"]
+        self.assertEqual(declared, ["CC-BY-3.0", "NOASSERTION"])
+
     def test_reject_custom_or_missing_records(self):
         marker = self.root / "DEPENDENCIES.json"
         marker.touch()

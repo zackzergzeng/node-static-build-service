@@ -101,6 +101,27 @@ Image-build arguments
 | `MUSL_VERSION` | See [Dockerfile](Dockerfile) | Exact Alpine package version for both `musl` and `musl-dev`, including `-rN` |
 | `APK_MIRROR` | `dl-cdn.alpinelinux.org` | apk mirror used **only** during `docker build`. Example for mainland China: `--build-arg APK_MIRROR=mirrors.tuna.tsinghua.edu.cn` |
 
+Review a candidate without changing the build. These commands require Python 3
+and Docker Buildx. Review the pinned branch, the current stable branch,
+or a specific branch.
+
+```sh
+python3 -B .github/scripts/check-platform-updates.py --check
+python3 -B .github/scripts/check-platform-updates.py --latest
+python3 -B .github/scripts/check-platform-updates.py --alpine 3.25
+```
+
+The report checks the multi-architecture image index, both APK indexes and
+the branch's musl fixes in [Alpine SecDB](https://secdb.alpinelinux.org/).
+It also checks the [support dates](https://alpinelinux.org/releases/) of
+both `main` and `community`. Builder tools such as `tini` and `github-cli`
+come from `community`, which can reach end of support earlier. With `--check`,
+exit code 1 means an incomplete check, 2 means different pins, and 3 means
+support ended for at least one repository. The daily release audit includes
+an advisory summary. No option automatically installs a new version.
+APK signature verification still takes place in the image build. Review
+other libraries separately and test the binaries before updating defaults.
+
 For Compose, copy the variables you need from [`.env.example`](.env.example)
 into a local `.env` file and uncomment them. Keep the two pins compatible.
 The Node dependency JSON is read later, after the image has been built.
@@ -115,7 +136,7 @@ docker exec node-static-build cat /etc/node-static-platform.json
 For plain Docker, pass both `--build-arg ALPINE_VERSION=...` and
 `--build-arg MUSL_VERSION=...` to `docker build`. For hosted releases, change the
 two `ARG` defaults in **Dockerfile** by PR. Get the index digest with
-`docker buildx imagetools inspect alpine:3.24`. A package revision must exist
+`docker buildx imagetools inspect alpine:3.25`. A package revision must exist
 in the selected branch's main repository for **both** x86_64 and aarch64.
 Alpine sometimes removes superseded revisions. A missing pin fails the build.
 Add the reviewed [license text](.github/scripts/licenses) for a new upstream
@@ -498,6 +519,13 @@ Pull requests from a branch of the same public repository compile
 hosted build workflow. This run uploads each tested package as an artifact.
 The compile job has read-only repository access and the release job is skipped.
 
+The stable `Native build verification` status checks that both architectures
+completed successfully for the same version on a same-repository PR. A
+documentation-only change skips compilation and reports success. Forks skip
+the native workflow. Review external changes on a trusted branch for a native
+run. Once present on the default branch, this status can be selected alongside
+the two existing required CI checks in the branch ruleset.
+
 From **Actions → Build static Node.js → Run workflow**, choose a branch and
 a `major` (one of `22`, `24`, `26`, or `all`).
 
@@ -659,6 +687,10 @@ For a given commit, check the following results:
 - **Releases** lists the versioned packages actually published with their checksum and manifest. [Release assets](https://github.com/zackzergzeng/node-static-build-service/releases)
 
 ## License
+
+For the first six signed Linux packages, keep the
+[supplemental third-party notices](THIRD_PARTY_NOTICES.md) with the archive.
+New builds include the applicable reviewed texts under `licenses/`.
 
 The scripts, Dockerfile, and documentation in this repository are licensed
 under the MIT License. See [LICENSE](LICENSE).

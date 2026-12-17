@@ -67,8 +67,23 @@ docker compose --env-file .env up -d --force-recreate
 docker exec node-static-build cat /etc/node-static-platform.json
 ```
 
+用 Python 3 和 Docker Buildx 可以只读检查当前分支，或查询其他分支的候选配置。
+
+```sh
+python3 -B .github/scripts/check-platform-updates.py --check
+python3 -B .github/scripts/check-platform-updates.py --latest
+python3 -B .github/scripts/check-platform-updates.py --alpine 3.25
+```
+
+报告核对多架构镜像索引、两套 APK 索引，以及 [Alpine SecDB](https://secdb.alpinelinux.org/)
+对应分支的 musl 修复记录。它还核对 `main` 和 `community` 的[支持期限](https://alpinelinux.org/releases/)。
+构建工具 `tini`、`github-cli` 等来自 `community`，支持期可能更短。`--check` 返回 1 表示检查未完成，
+2 表示候选配置有变化，3 表示至少一个仓库已过支持期。`--latest` 只查询当前稳定分支。
+每日巡检会写入更新提示，版本仍由维护者审核。镜像构建时由 apk 验签。
+其他依赖需要单独检查，升级默认版本前应试编译并验收。
+
 直接用 Docker 时将 `--build-arg ALPINE_VERSION=...` 和 `--build-arg MUSL_VERSION=...`
-传给 `docker build`。用 `docker buildx imagetools inspect alpine:3.24` 查询索引摘要。
+传给 `docker build`。用 `docker buildx imagetools inspect alpine:3.25` 查询索引摘要。
 在 GitHub 的 **Build static Node.js → Run workflow** 填写精确的 `node_version`，
 即可试用 `alpine_version` 或 `musl_version`。覆盖参数的任务只上传测试产物。
 
@@ -415,6 +430,10 @@ GitHub 的手动运行菜单是静态配置，需要同步修改 [build-node.yml
 完整编译固定版本 `v26.13.1`。编译作业只有仓库读权限，解压并验证成品后上传
 Actions artifact，发布作业会跳过。
 
+同仓库 PR 的 `Native build verification` 会核对同一版本的两种架构都编译成功。
+只改文档时跳过编译并给出通过状态。来自 fork 的 PR 跳过原生编译，审核后可在可信分支验证。
+默认分支包含该逻辑后，可在分支规则中保留现有两项必需检查，并补选这个固定名称。
+
 在 **Actions → Build static Node.js → Run workflow** 选择分支和 `major`
 （`22`、`24`、`26` 或 `all`）。
 
@@ -529,6 +548,9 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 - **Releases** 列出实际发布的版本及其压缩包、校验文件和 manifest。[发布文件](https://github.com/zackzergzeng/node-static-build-service/releases)
 
 ## 许可证
+
+使用首发的六份 Linux 签名包时，请同时保留[第三方许可补充材料](THIRD_PARTY_NOTICES.md)。
+新构建会把对应版本已核对的许可和署名放入 `licenses/`。
 
 本仓库中的脚本、Dockerfile 和文档使用 MIT License，见 [LICENSE](LICENSE)。
 
