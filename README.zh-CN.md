@@ -10,10 +10,10 @@
 
 | 下载运行时 | 用 `uname -m` 选架构 | 解包前 |
 | --- | --- | --- |
-| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` 选 `linux-x64`，`aarch64` 选 `linux-arm64` | 下载同一版本和架构的六个文件，在可信的 `main` 源码目录运行 [`verify-all`](#校验下载)。缺文件、缺证明或校验失败时请停止。 |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` 选 `linux-x64`，`aarch64` 选 `linux-arm64` | 下载同一版本和架构的六个文件，在可信的构建服务源码目录运行 [`verify-all`](#校验下载)。缺文件、缺证明或校验失败时请停止。 |
 
 上表是版本示例。请先看[全部发布记录](https://github.com/zackzergzeng/node-static-build-service/releases)中有没有更新或安全修订。
-GitHub 的 **Latest** 指向构建服务自身，旧版 `0.1.0` 源码不含当前验签脚本。
+GitHub 的 **Latest** 指向构建服务自身。从 `0.2.0` 开始，项目源码包内含验签脚本。
 三个首发 x64 压缩包以固定摘要代替归档构建证明，仍须通过签名和签名身份验证。
 
 自行构建只需一个常驻的 Alpine 容器，默认定时检查 [nodejs.org](https://nodejs.org/)
@@ -351,7 +351,7 @@ manifest 和启用签名后验证通过的分离签名。x64 和 arm64 构建机
 npm 目录，再补传缺少的文件。无法取得摘要、包结构不完整或已有元数据冲突时，
 任务会报错，并保留原有资产。同名远端包与本地包内容不同时，自托管上传会保留两边的文件并返回失败。
 
-这些标签有意与项目自身的版本标签（例如 `0.1.0`）分开。创建时带
+这些标签有意与项目自身的版本标签（例如 `0.2.0`）分开。创建时带
 `--latest=false`，避免 Node 产物变成仓库的 "Latest" Release。
 
 不设置 `PUBLISH_GITHUB_REPO` 时，产物只留在 `$DATA_DIR/output`。
@@ -372,8 +372,8 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 ### 校验下载
 
 Linux AArch64 选 `arm64`，Linux x86-64 选 `x64`。下载同一版本、同一架构的
-压缩包及配套文件，共 **6 个文件**。在可信的
-`main` 检出目录中使用 Python 3.11+、GnuPG 2.4 和支持
+压缩包及配套文件，共 **6 个文件**。使用可信的构建服务 `0.2.0` 或更高版本的源码包，
+也可使用已审阅的 `main` 分支。请在源码根目录执行下面的命令。需要 Python 3.11+、GnuPG 2.4 和支持
 `gh attestation verify` 的新版 GitHub CLI。
 
 ```sh
@@ -432,7 +432,7 @@ Actions artifact，发布作业会跳过。
 
 同仓库 PR 的 `Native build verification` 会核对同一版本的两种架构都编译成功。
 只改文档时跳过编译并给出通过状态。来自 fork 的 PR 跳过原生编译，审核后可在可信分支验证。
-默认分支包含该逻辑后，可在分支规则中保留现有两项必需检查，并补选这个固定名称。
+[主分支规则模板](SECURITY.md#main-branch-policy)包含这项检查和两项 CI 检查。已有规则集需要手动补选这项检查。
 
 在 **Actions → Build static Node.js → Run workflow** 选择分支和 `major`
 （`22`、`24`、`26` 或 `all`）。
@@ -469,7 +469,7 @@ Actions 摘要分别记录首次排队、等待执行器、构建、验收、上
 
 **不要**用仓库的 "Latest" Release 或
 `/repos/{owner}/{repo}/releases/latest` 来下载这些二进制。"Latest" 留给
-像 `0.1.0` 这样的项目版本。
+像 `0.2.0` 这样的项目版本。
 
 下载已知的 Node 版本：
 
@@ -554,7 +554,7 @@ Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包
 
 本仓库中的脚本、Dockerfile 和文档使用 MIT License，见 [LICENSE](LICENSE)。
 
-源码树提供构建服务，Release 压缩包包含 Node.js、npm 和上游许可声明。若你分发本工具编出的
+项目源码包提供构建服务。单独发布的运行时压缩包包含 Node.js、npm 和上游许可声明。若你分发本工具编出的
 静态 `node`，或公开发布预构建的服务镜像，需要自行遵守相应上游许可证。每个
 产物包已包含 Node.js 的 `LICENSE` 和一份 `NOTICE`（开启 npm 时还有
 `LICENSE.npm`）。更完整的说明见英文 README 的 License 一节。
