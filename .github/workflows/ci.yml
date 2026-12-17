@@ -40,6 +40,7 @@ jobs:
           bash tests/release-recovery.sh
           bash tests/build-options.sh
           python3 -B tests/test_storage.py
+          python3 -B tests/test_icu.py
           bash tests/release-host.sh
           python3 -B tests/test_policy.py
           python3 -B tests/test_repository_settings.py

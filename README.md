@@ -35,8 +35,12 @@ No Docker socket or Docker-in-Docker is required.
 4. Extract a fresh source tree, apply any [dependency pins](#custom-dependency-versions),
    then run `./configure --fully-static`. Also pass `--enable-static` when
    upstream advertises it (Node 22). Corepack is left at
-   that Node.js version's own default unless `WITHOUT_COREPACK=1`. `make install` goes into a staging
-   directory. The script checks the version and confirms with `readelf` that
+   that Node.js version's own default unless `WITHOUT_COREPACK=1`.
+   On older releases the builder sorts generated ICU object lists to match
+   [Node.js #67206](https://github.com/nodejs/node/pull/67206). This step
+   leaves the source files untouched and removes one cause of different
+   binary hashes. Other inputs can still vary between builds.
+   `make install` goes into a staging directory. The script checks the version and confirms with `readelf` that
    `bin/node` has no dynamic interpreter and no `NEEDED` entries. The default
    package keeps `bin/` and `lib/` for the bundled package managers, plus
    upstream documentation, licenses and the community build notice.
