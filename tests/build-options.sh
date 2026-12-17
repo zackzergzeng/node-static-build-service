@@ -141,6 +141,29 @@ MIN_WORK_MIB=999999999 MIN_OUTPUT_MIB=999999999 bash "$build" > "$tmp/cache-hit"
 grep -Fq 'already built' "$tmp/cache-hit"
 echo 'ok  missing metadata preserves a signed original and allows repacking unsigned caches'
 
+# A package revision changes only the archive root. The upstream pin and
+# every byte of the previous archive must stay unchanged.
+mkdir -p "$tmp/revision/.github"
+fixture_scripts "$root" "$tmp/revision/.github/scripts"
+cp "$build" "$tmp/revision/"
+policy="$tmp/revision/.github/scripts/release-policy.json"
+jq --arg node "$NODE_VERSION" '.rebuilds = {($node): 2}' "$policy" > "$tmp/policy"
+mv "$tmp/policy" "$policy"
+revised="node-$NODE_VERSION-r2-linux-$arch"
+write_package_tree "$DATA_DIR/output/$revised" "revised install"
+NODE_PACKAGE_VERSION="$NODE_VERSION-r2" MIN_WORK_MIB=999999999 bash "$tmp/revision/check-and-build.sh" > "$tmp/revised"
+(
+  cd "$DATA_DIR/output"
+  sha256sum -c "$revised.tar.xz.sha256"
+  [[ "$(tar -xJOf "$revised.tar.xz" "$revised/NOTICE")" == 'revised install' ]]
+  jq -e --arg n "$revised.tar.xz" '.archive == $n' "$revised.tar.xz.manifest.json" >/dev/null
+)
+[[ "$(sha256sum < "$archive" | cut -d' ' -f1)" == "$sha" ]]
+if NODE_PACKAGE_VERSION="$NODE_VERSION-r3" bash "$tmp/revision/check-and-build.sh" > "$tmp/rejected" 2>&1; then exit 1; fi
+grep -Fq 'approved package revision' "$tmp/rejected"
+echo 'ok  package revisions use distinct roots and preserve upstream archive bytes'
+
+
 for sidecar in manifest.json sha256; do
   rm "$archive.$sidecar"
   bash "$build" > "$tmp/repair"

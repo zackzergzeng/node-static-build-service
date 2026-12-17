@@ -10,3 +10,6 @@
 !.github/scripts/node_*.py
 !.github/scripts/release-policy.json
 !.github/scripts/node-smoke.js
+!.github/scripts/licenses
+.github/scripts/licenses/*
+!.github/scripts/licenses/*.txt

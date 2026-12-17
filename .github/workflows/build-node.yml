@@ -11,6 +11,7 @@ on:
       - 'entrypoint.sh'
       - '.github/scripts/node-*.sh'
       - '.github/scripts/release-policy.json'
+      - '.github/scripts/licenses/*.txt'
       - '.github/scripts/node-smoke.js'
       - '.github/scripts/node_*.py'
       - '.github/scripts/workflow-timings.py'
@@ -39,6 +40,14 @@ on:
         description: Exact version for an artifact-only regression build (vX.Y.Z)
         type: string
         required: false
+      alpine_version:
+        description: Optional Alpine tag@sha256 digest for an artifact-only test. Requires node_version.
+        type: string
+        required: false
+      musl_version:
+        description: Optional exact musl APK version for an artifact-only test. Requires node_version.
+        type: string
+        required: false
 
 permissions: {}
 
@@ -65,6 +74,7 @@ jobs:
       versions: ${{ steps.decide.outputs.versions || '[]' }}
       releases: ${{ steps.decide.outputs.releases || '[]' }}
       failures: ${{ steps.decide.outputs.failures || '[]' }}
+      finalize: ${{ steps.decide.outputs.finalize || '[]' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,6 +88,8 @@ jobs:
           REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
           MAJOR_INPUT: ${{ inputs.major || 'all' }}
           NODE_VERSION: ${{ inputs.node_version }}
+          TEST_ALPINE: ${{ inputs.alpine_version }}
+          TEST_MUSL: ${{ inputs.musl_version }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -94,6 +106,10 @@ jobs:
             echo "repository.private did not evaluate to true or false. Not building." >&2
             exit 1
           fi
+          if [[ -n "${TEST_ALPINE:-}${TEST_MUSL:-}" && -z "$NODE_VERSION" ]]; then
+            echo "Set node_version for a platform test. Overrides cannot be published." >&2
+            exit 1
+          fi
           if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
             NODE_VERSION="$(python3 -B .github/scripts/node_policy.py regression)"
           fi
@@ -108,6 +124,7 @@ jobs:
           : > "$errors"
           if [[ -n "$NODE_VERSION" ]]; then
             python3 -B .github/scripts/node_policy.py version "$NODE_VERSION" "$MAJOR_INPUT"
+            NODE_VERSION="$(python3 -B .github/scripts/node_policy.py target "$NODE_VERSION")"
             printf '%s %s\n' "$NODE_VERSION" x64 "$NODE_VERSION" arm64 > "$list"
           else
             args=(--majors "$MAJOR_INPUT" --repo "$GITHUB_REPOSITORY" --arch all --repair-list "$repairs" --error-list "$errors")
@@ -127,6 +144,7 @@ jobs:
             echo "has_work=$(jq 'length > 0' <<< "$json")"
             echo "versions=$json"
             echo "releases=$releases"
+            echo "finalize=$(jq -c '[.[].version] | unique' <<< "$releases")"
             echo "failures=$(jq -Rsc 'split("\n") | map(select(length > 0))' "$errors")"
           } >> "$GITHUB_OUTPUT"
 
@@ -166,6 +184,8 @@ jobs:
       - name: Compile the pinned source version
         id: built
         env:
+          TEST_ALPINE: ${{ inputs.alpine_version }}
+          TEST_MUSL: ${{ inputs.musl_version }}
           NODE_VERSION: ${{ matrix.version }}
           REPO_PRIVATE: ${{ github.event.repository.private == true && 'true' || 'false' }}
         run: |
@@ -178,14 +198,20 @@ jobs:
             x64:x86_64|arm64:aarch64) echo "Native $TARGET_ARCH runner: $(uname -m)" ;;
             *) echo "Cannot build $TARGET_ARCH natively on $(uname -m)" >&2; exit 1 ;;
           esac
-          python3 -B .github/scripts/node_policy.py version "$NODE_VERSION"
+          upstream="$(python3 -B .github/scripts/node_policy.py source "$NODE_VERSION")"
           data="${RUNNER_TEMP:?}/node-data"
           mkdir -p "$data"
           # Drop release credentials before any docker process is started.
           unset GH_TOKEN GITHUB_TOKEN
-          docker build -t node-static-build-service .
+          pins="$(python3 -B .github/scripts/node_platform.py pins Dockerfile "$TEST_ALPINE" "$TEST_MUSL")"
+          read -r alpine musl <<< "$pins"
+          docker build --build-arg "ALPINE_VERSION=$alpine" --build-arg "MUSL_VERSION=$musl" \
+            -t node-static-build-service .
+          echo "alpine=$alpine" >> "$GITHUB_OUTPUT"
+          echo "musl=$musl" >> "$GITHUB_OUTPUT"
           docker run --rm \
-            -e NODE_VERSION \
+            -e NODE_VERSION="$upstream" \
+            -e NODE_PACKAGE_VERSION="$NODE_VERSION" \
             -e BUILDER_REVISION="$GITHUB_SHA" \
             -e WITHOUT_NPM=0 \
             -e WITHOUT_COREPACK=0 \
@@ -213,10 +239,14 @@ jobs:
         env:
           NODE_VERSION: ${{ matrix.version }}
           STAGE: ${{ steps.built.outputs.stage }}
+          EXPECTED_ALPINE: ${{ steps.built.outputs.alpine }}
+          EXPECTED_MUSL: ${{ steps.built.outputs.musl }}
         run: |
           set -euo pipefail
           cd "$STAGE"
           package="node-${NODE_VERSION}-linux-${TARGET_ARCH}"
+          export NODE_PACKAGE_VERSION="$NODE_VERSION"
+          NODE_VERSION="$(python3 -B "$GITHUB_WORKSPACE/.github/scripts/node_policy.py" source "$NODE_VERSION")"
           sha256sum -c "${package}.tar.xz.sha256"
           smoke="$(mktemp -d)"
           tar -xJf "${package}.tar.xz" -C "$smoke"
@@ -226,6 +256,8 @@ jobs:
           [[ "$(node --version)" == "$NODE_VERSION" ]]
           [[ "$(node -p 'process.platform + "-" + process.arch')" == "linux-$TARGET_ARCH" ]]
           python3 -B "$GITHUB_WORKSPACE/.github/scripts/node_inventory.py" check "$root" "$NODE_VERSION" "$TARGET_ARCH"
+          python3 -B "$GITHUB_WORKSPACE/.github/scripts/node_platform.py" verify "$root" "$EXPECTED_ALPINE" "$EXPECTED_MUSL"
+          jq -r '"Alpine " + .alpine + ", musl " + .packages.musl' "$root/platform.json" >> "$GITHUB_STEP_SUMMARY"
           jq -e --arg sha "$GITHUB_SHA" '.builder_revision == $sha' "$root/build-info.json"
           timeout 60 node "$GITHUB_WORKSPACE/.github/scripts/node-smoke.js" "$NODE_VERSION" "$TARGET_ARCH"
           expected_npm="$(jq -er .version "$root/lib/node_modules/npm/package.json")"
@@ -267,7 +299,7 @@ jobs:
       !cancelled() &&
       github.event_name != 'pull_request' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      !inputs.node_version &&
+      !inputs.node_version && !inputs.alpine_version && !inputs.musl_version &&
       needs.plan.result == 'success' &&
       github.event.repository.private == false &&
       needs.plan.outputs.releases != '[]' &&
@@ -287,9 +319,38 @@ jobs:
       arch: ${{ matrix.arch }}
       repair: ${{ matrix.repair }}
 
+  finalize:
+    name: Verify both architectures before publishing ${{ matrix.version }}
+    needs: [plan, release]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.release.result != 'skipped' &&
+      github.event.repository.private == false && github.event_name != 'pull_request' &&
+      !inputs.node_version &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      needs.plan.outputs.finalize != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      attestations: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.plan.outputs.finalize || '[]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Authenticate the staged files and publish one complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_STAGE_COMMIT: ${{ github.sha }}
+          NODE_VERSION: ${{ matrix.version }}
+        run: python3 -B .github/scripts/sign-node.py finalize "$NODE_VERSION"
+
   audit:
     name: Verify releases and report failed targets
-    needs: [plan, release]
+    needs: [plan, release, finalize]
     if: >-
       !cancelled() && github.event.repository.private == false &&
       github.event_name != 'pull_request' && !inputs.node_version &&

@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from node_deps import inventory, read_json, require, runtime_versions, verify
 from node_metadata import sha256
+import node_platform
 
 
 def output(*args):
@@ -21,16 +22,18 @@ def build_info(node, arch, source_hash, binary_hash, skip_gpg, flags):
     revision = os.getenv("BUILDER_REVISION")
     if revision:
         require(re.fullmatch("[0-9a-f]{40}", revision), "invalid builder revision")
+    platform = read_json(node_platform.IMAGE_RECORD)
     return {
         "node": node, "platform": "linux", "arch": arch,
+        "package_version": os.getenv("NODE_PACKAGE_VERSION") or node,
         "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "builder_revision": revision,
         "source": {"name": f"node-{node}.tar.gz", "sha256": source_hash,
                    "gpg_verified": skip_gpg == "0"},
         "binary_sha256": binary_hash,
-        "base_image": Path("/etc/node-static-base").read_text().strip(),
-        "alpine": Path("/etc/alpine-release").read_text().strip(),
-        "packages": sorted(output("apk", "info", "-v").splitlines()),
+        "base_image": platform["base_image"], "alpine": platform["alpine"],
+        "static_packages": platform["packages"],
+        "packages": sorted(output("apk", "--no-network", "info", "-v").splitlines()),
         "toolchain": {cmd: output(cmd, "--version").splitlines()[0]
                       for cmd in ("gcc", "g++", "ld", "make", "python3")},
         # The staging path can contain local directory or account names.
@@ -57,7 +60,8 @@ def spdx(info, deps):
     """SPDX 2.3 package-level inventory. Source-only inputs are labeled separately."""
     packages, links = [], []
     node = info["node"]
-    name = f"node-{node}-linux-{info['arch']}"
+    version = info.get("package_version", node)
+    name = f"node-{version}-linux-{info['arch']}"
     identity = hashlib.sha256(json.dumps([info, deps], sort_keys=True).encode()).hexdigest()
 
     def package(key, title, version, *, location="NOASSERTION", comment=None, npm=False):
@@ -80,12 +84,17 @@ def spdx(info, deps):
     def link(a, relation, b):
         links.append({"spdxElementId": a, "relationshipType": relation, "relatedSpdxElement": b})
 
-    product = package("distribution", name, node[1:])
+    product = package("distribution", name, version[1:])
     link("SPDXRef-DOCUMENT", "DESCRIBES", product)
     source = package("source", "node", node[1:],
                      location=f"https://nodejs.org/dist/{node}/node-{node}.tar.gz")
     packages[-1]["checksums"] = [{"algorithm": "SHA256", "checksumValue": info["source"]["sha256"]}]
     link(product, "GENERATED_FROM", source)
+    for key, library in (("musl", "musl"), ("libgcc", "libgcc"), ("libstdcxx", "libstdc++")):
+        ref = package("apk-" + key, library, info["static_packages"][library],
+                      comment=f"Static runtime from Alpine {info['alpine']}. See platform.json and licenses/.")
+        packages[-1]["licenseDeclared"] = "MIT" if key == "musl" else "GPL-3.0-or-later WITH GCC-exception-3.1"
+        link(product, "STATIC_LINK", ref)
     for dep, version in sorted(deps["resolved"].items()):
         if dep in ("npm", "corepack"):
             continue  # Count these once, from the installed tree below.
@@ -130,11 +139,18 @@ def check(root, node, arch):
     info = read_json(root / "build-info.json")
     require(info["node"] == node and info["arch"] == arch and info["platform"] == "linux",
             "incorrect build target")
+    require(info.get("package_version", node) == (os.getenv("NODE_PACKAGE_VERSION") or node),
+            "incorrect package revision")
     require(info["source"]["name"] == f"node-{node}.tar.gz" and info["source"]["gpg_verified"] is True
             and re.fullmatch("[a-f0-9]{64}", info["source"]["sha256"]), "unverified source archive")
     require(info["binary_sha256"] == sha256(root / "bin/node"), "incorrect node binary digest")
     require("--fully-static" in info["configure"] and info["base_image"] and info["alpine"]
             and info["toolchain"] and info["packages"], "incomplete build environment")
+    platform = node_platform.platform_record(info["base_image"].removeprefix("alpine:"),
+                                             info["static_packages"]["musl"], info["alpine"], info["packages"])
+    require(platform["base_image"] == info["base_image"] and platform["packages"] == info["static_packages"],
+            "inconsistent static runtime revisions")
+    node_platform.check_runtime(root, platform)
     require(not (root / "DEPENDENCIES.json").exists() and not (root / ".build-options").exists(),
             "custom builds are local only")
     deps = read_json(root / "dependencies.json")

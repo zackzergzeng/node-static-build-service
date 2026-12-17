@@ -25,6 +25,7 @@ jobs:
       github.event.repository.private == false &&
       github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
       github.event_name != 'pull_request' && !github.event.inputs.node_version &&
+      !github.event.inputs.alpine_version && !github.event.inputs.musl_version &&
       github.workflow_ref == format('{0}/.github/workflows/build-node.yml@refs/heads/main', github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -53,9 +54,10 @@ jobs:
           NODE_VERSION: ${{ inputs.version }}
           TARGET_ARCH: ${{ inputs.arch }}
           REPAIR: ${{ inputs.repair }}
+          NODE_STAGE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          python3 -B .github/scripts/node_policy.py version "$NODE_VERSION"
+          python3 -B .github/scripts/node_policy.py source "$NODE_VERSION"
           [[ "$TARGET_ARCH" == x64 || "$TARGET_ARCH" == arm64 ]]
           if [[ "$REPAIR" == true ]]; then
             # No local tar, so only verified remote metadata can be repaired.

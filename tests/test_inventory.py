@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 import node_inventory as package
+import node_platform
 
 
 class InventoryTests(unittest.TestCase):
@@ -28,19 +29,34 @@ class InventoryTests(unittest.TestCase):
         del self.runtime["acorn-walk"]
         self.enterContext(patch.object(package, "inventory", return_value=self.resolved))
         self.enterContext(patch.object(package, "runtime_versions", return_value=self.runtime))
-        self.enterContext(patch.object(package, "output", return_value="version"))
+        packages = [f"{name}-1.2.5-r13" for name in node_platform.PACKAGES]
+        platform = node_platform.platform_record("3.22", "1.2.5-r13", "3.22.8", packages)
+        image = root / "image.json"
+        image.write_text(json.dumps(platform))
+        self.enterContext(patch.object(node_platform, "IMAGE_RECORD", image))
+        node_platform.write_runtime(root)
+        self.enterContext(patch.object(package, "output", return_value="\n".join(packages)))
         self.args = root, "v24.0.0", "x64"
         source = root / "source.tar.gz"
         source.write_bytes(b"source")
-        with patch.object(Path, "read_text", autospec=True, side_effect=self.read_text):
-            package.create(*self.args, root, source, "0", "--fully-static", "--prefix=/private/path")
+        package.create(*self.args, root, source, "0", "--fully-static", "--prefix=/private/path")
 
-    @staticmethod
-    def read_text(path, *args, **kwargs):
-        if str(path) in ("/etc/node-static-base", "/etc/alpine-release"):
-            return "alpine"
-        with path.open(*args, **kwargs) as stream:
-            return stream.read()
+    def test_package_revision_preserves_upstream_and_distinguishes_spdx(self):
+        info = package.read_json(self.root / "build-info.json")
+        info["package_version"] = "v24.0.0-r2"
+        deps = package.read_json(self.root / "dependencies.json")
+        sbom = package.spdx(info, deps)
+        product, source = sbom["packages"][:2]
+        self.assertEqual(product["name"], "node-v24.0.0-r2-linux-x64")
+        self.assertEqual(product["versionInfo"], "24.0.0-r2")
+        self.assertEqual(source["versionInfo"], "24.0.0")
+        self.assertTrue(source["downloadLocation"].endswith("/v24.0.0/node-v24.0.0.tar.gz"))
+        (self.root / "build-info.json").write_text(json.dumps(info))
+        (self.root / "sbom.spdx.json").write_text(json.dumps(sbom))
+        with self.assertRaisesRegex(ValueError, "incorrect package revision"):
+            package.check(*self.args)
+        with patch.dict(package.os.environ, NODE_PACKAGE_VERSION="v24.0.0-r2"):
+            package.check(*self.args)
 
     def test_records_include_only_installed_packages_and_separate_source_inputs(self):
         package.check(*self.args)
@@ -50,6 +66,9 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(deps["source_only"], ["acorn-walk"])
         self.assertEqual([p["name"] for p in deps["installed"]], ["@team/tool", "npm"])
         sbom = package.read_json(self.root / "sbom.spdx.json")
+        self.assertEqual(info["static_packages"]["musl"], "1.2.5-r13")
+        self.assertEqual(sum(r["relationshipType"] == "STATIC_LINK" for r in sbom["relationships"]), 3)
+        self.assertTrue(any(p["name"] == "musl" and p["licenseDeclared"] == "MIT" for p in sbom["packages"]))
         ids = {p["SPDXID"] for p in sbom["packages"]}
         self.assertEqual(len(ids), len(sbom["packages"]))
         self.assertIn({"spdxElementId": "SPDXRef-source", "relationshipType": "CONTAINS",
@@ -62,6 +81,8 @@ class InventoryTests(unittest.TestCase):
             package.check(self.root, "v24.0.0", "arm64")
         for name, change, error in [
             ("build-info.json", lambda doc: doc["source"].update(gpg_verified=False), "unverified"),
+            ("platform.json", lambda doc: doc["packages"].update(musl="1.2.5-r12"), "platform"),
+            ("build-info.json", lambda doc: doc["static_packages"].update(musl="1.2.5-r12"), "installed musl"),
             ("dependencies.json", lambda doc: doc["resolved"].update(uv="1.51.0"), "runtime uv"),
             ("sbom.spdx.json", lambda doc: doc["packages"].pop(), "inconsistent SPDX"),
             ("lib/node_modules/npm/package.json", lambda doc: doc.update(version="2.0.0"), "installed"),

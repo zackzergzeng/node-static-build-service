@@ -59,6 +59,7 @@ case "$1" in
     if grep -qw INTERP "$temp/headers" || grep -q '(NEEDED)' "$temp/dynamic"; then
       die "dynamic executable"
     fi
+    python3 -B "$here/node_platform.py" check "$root"
     python3 -B "$here/node_inventory.py" check "$root" "$NODE_VERSION" "$arch"
     timeout 60 "$root/bin/node" "$here/node-smoke.js" "$NODE_VERSION" "$arch"
     ;;

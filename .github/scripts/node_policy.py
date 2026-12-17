@@ -12,8 +12,8 @@ VERSION = re.compile(r"v([1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 class Policy:
     def __init__(self, data):
         keys = {"tracked_majors", "verify_only_majors", "regression_version"}
-        if not isinstance(data, dict) or set(data) != keys:
-            raise ValueError(f"expected exactly {sorted(keys)}")
+        if not isinstance(data, dict) or set(data) - {"rebuilds"} != keys:
+            raise ValueError(f"expected {sorted(keys)} and optional rebuilds")
         for key in ("tracked_majors", "verify_only_majors"):
             items = data[key]
             if not isinstance(items, list) or any(type(m) is not int or m <= 0 for m in items):
@@ -26,6 +26,36 @@ class Policy:
         self.regression = data["regression_version"]
         if not self.allows(self.regression):
             raise ValueError("regression_version must be a stable vX.Y.Z in a tracked major")
+
+        self.rebuilds = data.get("rebuilds", {})
+        if not isinstance(self.rebuilds, dict):
+            raise ValueError("rebuilds must map exact source versions to package revisions")
+        for node, number in self.rebuilds.items():
+            if not self.allows(node, verify=True) or type(number) is not int or not 2 <= number <= 9999:
+                raise ValueError(f"invalid rebuild for {node}: expected an integer from 2 to 9999")
+
+    def check_transition(self, previous):
+        for node in self.rebuilds.keys() | previous.rebuilds.keys():
+            before, after = previous.rebuilds.get(node, 1), self.rebuilds.get(node, 1)
+            if before != after and (not self.allows(node) or after != before + 1):
+                raise ValueError(f"{node}: only increment the current package revision by one in a tracked line")
+
+    def target(self, node):
+        if not self.allows(node):
+            raise ValueError("expected a stable vX.Y.Z in a tracked major")
+        return f"{node}-r{self.rebuilds[node]}" if node in self.rebuilds else node
+
+    def allows_release(self, package, *, verify=False):
+        if not isinstance(package, str):
+            return False
+        node, _, suffix = package.partition("-r")
+        if not self.allows(node, verify=verify):
+            return False
+        if not verify:
+            return package == self.target(node)
+        # Historical packages stay verifiable even after a new revision or EOL.
+        return package == node or bool(re.fullmatch(r"[1-9][0-9]{0,3}", suffix)
+                                       and 2 <= int(suffix) <= self.rebuilds.get(node, 1))
 
     def allows(self, version, *, verify=False):
         match = isinstance(version, str) and VERSION.fullmatch(version)
@@ -49,6 +79,14 @@ def policy():
 def main(args):
     rules = policy()
     match args:
+        case ["transition", previous]:
+            rules.check_transition(Policy(read_json(Path(previous))))
+        case ["target", node]:
+            print(rules.target(node))
+        case ["source", package]:
+            if not rules.allows_release(package):
+                raise ValueError("expected the approved package revision in a tracked major")
+            print(package.partition("-r")[0])
         case ["regression"]:
             print(rules.regression)
         case ["majors", selection]:
@@ -58,7 +96,7 @@ def main(args):
             if not rules.allows(version) or (selected != "all" and version.split(".", 1)[0] != f"v{selected}"):
                 raise ValueError("expected a stable vX.Y.Z in the selected tracked major")
         case _:
-            raise ValueError("expected regression, majors SELECTION or version VERSION [MAJOR]")
+            raise ValueError("expected regression, majors, version, target, source or transition")
 
 
 if __name__ == "__main__":
