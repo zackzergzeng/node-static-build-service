@@ -1,0 +1,8 @@
+spdx-license-ids 3.0.23
+SPDX license identifiers. Author credited in package.json: Shinnosuke Watanabe.
+Package: https://registry.npmjs.org/spdx-license-ids/-/spdx-license-ids-3.0.23.tgz
+Source: https://github.com/jslicense/spdx-license-ids/tree/a2a975daf48bbc2afdc8e7c304405b44c656fd53
+
+Creative Commons Zero v1.0 Universal (CC0-1.0)
+https://creativecommons.org/publicdomain/zero/1.0/
+https://creativecommons.org/publicdomain/zero/1.0/legalcode
