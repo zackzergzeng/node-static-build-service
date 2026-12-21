@@ -114,6 +114,15 @@ def asset_error(release, tag):
     return ""
 
 
+def policy_changed(directory=Path(__file__).resolve().parent):
+    # A PR may wait days before merging. Date the policy by its arrival on
+    # main, using the same checkout as the policy we actually evaluated.
+    stamp = subprocess.check_output(
+        ["git", "log", "-1", "--first-parent", "--format=%ct", "--", "release-policy.json"],
+        cwd=directory, timeout=15)
+    return datetime.fromtimestamp(int(stamp), timezone.utc).date()
+
+
 def package_checks(repo, now):
     rules = policy()
     sources = index()
@@ -143,8 +152,7 @@ def package_checks(repo, now):
         # Upstream supplies a calendar date, not an exact time. Allow the
         # following full UTC day for the daily job, also for a new -rN policy.
         if policy_date is None:
-            latest = get(repo, "commits?sha=main&path=.github/scripts/release-policy.json&per_page=1")
-            policy_date = timestamp(latest[0]["commit"]["committer"]["date"]).date()
+            policy_date = policy_changed()
         start = max(date.fromisoformat(source["date"]), policy_date)
         deadline = start + timedelta(days=2)
         if now.date() >= deadline:

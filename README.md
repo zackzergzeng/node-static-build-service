@@ -580,7 +580,7 @@ workflow** on `main`. The run summary links to the relevant build and releases.
   36 hours raises a schedule alert. Rerunning an old job keeps its original date.
 - Each tracked major needs the latest stable source release, including its
   approved `-rN` revision. Allow one full UTC day after the later of the Node
-  index date and the last version policy change. A draft or prerelease does
+  index date and the date the last policy change reached `main`. A draft or prerelease does
   not count. A public release with missing or invalid x64 or ARM64 assets
   fails immediately. The daily audit still verifies downloads and signatures.
 
@@ -598,7 +598,7 @@ grace periods and unavailable data cannot close it. Delete the variable to stop
 issue updates. No webhook, personal token or release permission is needed.
 
 If all Actions schedules stop, this workflow also stops. An independent host
-can run the same read-only check from a current checkout with authenticated
+can run the same read-only check from a full checkout of `main` with authenticated
 GitHub CLI (`gh api --slurp`) and Python 3.11 or later.
 
 ```sh

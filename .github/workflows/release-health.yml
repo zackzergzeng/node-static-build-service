@@ -40,6 +40,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          # Date version policy changes by their merge into main.
+          fetch-depth: 0
       - name: Review release health
         id: report
         env:

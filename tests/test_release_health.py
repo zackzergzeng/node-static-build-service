@@ -1,10 +1,11 @@
 """Offline release health and issue lifecycle tests."""
 from contextlib import redirect_stdout
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -42,7 +43,7 @@ class HealthTests(unittest.TestCase):
     def setUp(self):
         self.state = "active"
         self.runs = [run(1, 26), run(2, 2)]
-        self.policy_date = "2026-12-01"
+        self.changed = self.enterContext(patch.object(health, "policy_changed", return_value=date(2026, 12, 1)))
         self.rules = Policy({"tracked_majors": [26], "verify_only_majors": [22],
                              "regression_version": "v26.13.1"})
         self.sources = [{"version": v, "files": files, "date": "2026-12-17"} for v, files in [
@@ -66,8 +67,6 @@ class HealthTests(unittest.TestCase):
             return [{"workflow_runs": self.runs[:1]}, {"workflow_runs": self.runs[1:]}]
         if path == "releases?per_page=100" and pages:
             return [[release("0.2.0"), release("node-v26.15.0")], self.releases]
-        if path == "commits?sha=main&path=.github/scripts/release-policy.json&per_page=1":
-            return [{"commit": {"committer": {"date": self.policy_date + "T17:00:00Z"}}}]
         self.fail(path)
 
     def check(self, expected, now=NOW):
@@ -130,9 +129,9 @@ class HealthTests(unittest.TestCase):
 
     def test_revision_must_match_policy_and_gets_its_own_grace_period(self):
         self.rules.rebuilds["v26.15.1"] = 2
-        self.policy_date = "2026-12-18"
+        self.changed.return_value = date(2026, 12, 18)
         self.assertIn(TAG + "-r2 is pending", self.check("pending"))
-        self.policy_date = "2026-12-17"
+        self.changed.return_value = date(2026, 12, 17)
         self.check("alert-lag")
         self.releases.append(release(TAG + "-r2"))
         self.check("healthy")
@@ -180,6 +179,7 @@ class IssueTests(unittest.TestCase):
         repo, method, path, payload = self.write.call_args.args
         self.assertEqual((repo, method, path), (REPO, "POST", "issues"))
         self.assertIn("actions/runs/2", payload["body"])
+        payload["body"] = payload["body"].replace("\n", "\r\n")
         self.items.append(dict(payload, number=12, state="open", user={"login": "github-actions[bot]"}))
         self.write.reset_mock()
         issue.sync(REPO, "alert-lag", 3)
@@ -202,6 +202,28 @@ class IssueTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_policy_grace_starts_at_merge_even_after_a_long_review(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def git(*args, day=1):
+            stamp = f"2026-12-{day:02d}T12:00:00Z"
+            env = dict(PATH=os.environ["PATH"], HOME=str(folder), GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+            subprocess.check_call(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                                  cwd=folder, env=env)
+
+        git("init", "-q", "-b", "main")
+        policy_file = folder / "release-policy.json"
+        policy_file.write_text("before")
+        git("add", ".")
+        git("commit", "-qm", "Initial policy")
+        git("switch", "-qc", "revision")
+        policy_file.write_text("after")
+        git("commit", "-qam", "Review", day=2)
+        git("switch", "-q", "main")
+        git("merge", "-q", "--no-ff", "revision", "-m", "Adopt revision", day=9)
+        git("commit", "-q", "--allow-empty", "-m", "Unrelated", day=10)
+        self.assertEqual(health.policy_changed(folder), date(2026, 12, 9))
+
     def test_only_trusted_default_branch_and_opt_in_writer(self):
         workflows = ROOT / ".github/workflows"
         workflow = yaml.safe_load((workflows / "release-health.yml").read_text())
@@ -214,6 +236,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(workflow["permissions"], {})
         check, writer = workflow["jobs"]["check"], workflow["jobs"]["issue"]
         self.assertEqual(check["permissions"], {"actions": "read", "contents": "read"})
+        self.assertEqual(check["steps"][0]["with"]["fetch-depth"], 0)
         self.assertIn("workflow_run.head_repository.full_name == github.repository", check["if"])
         self.assertIn("workflow_run.path == '.github/workflows/build-node.yml'", check["if"])
         self.assertNotIn("pull_request", check["if"])

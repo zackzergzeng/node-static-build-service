@@ -21,7 +21,7 @@ def sync(repo, health, run_id):
     matches = [int(item["number"]) for page in pages for item in page
                if "pull_request" not in item and item["state"] == "open"
                and (item["user"] or {}).get("login") == "github-actions[bot]"
-               and (item["body"] or "").startswith(MARKER + "\n")]
+               and (item["body"] or "").splitlines()[:1] == [MARKER]]
     if len(matches) > 1:
         raise ValueError("multiple release health issues need manual review")
     if health == "healthy":
