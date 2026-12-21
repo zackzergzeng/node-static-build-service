@@ -339,6 +339,10 @@ echo "ok  approved rebuilds authorize two new archives while protecting the prev
 # hosted shell and Python steps share. Reject any attempt to use a live API.
 mkdir -p "$tmp/bin"
 printf '#!/bin/sh\nexit 86\n' > "$tmp/bin/curl"
+cat > "$tmp/bin/sleep" <<'MOCK'
+#!/bin/sh
+echo "$1" >> delays
+MOCK
 cat > "$tmp/bin/gh" <<'MOCK'
 #!/usr/bin/env python3
 import hashlib
@@ -351,9 +355,25 @@ args = sys.argv[1:]
 state = Path("fake-drafts.json")
 release = json.loads(state.read_text()) if state.exists() else None
 if args[:3] == ["api", "--paginate", "--slurp"]:
-    print(json.dumps([[release] if release else []]))
+    page = [release] if release else []
+    if release:
+        with Path("reads").open("a") as log:
+            print(release["id"], file=log)
+        if len(Path("reads").read_text().splitlines()) <= int(os.getenv("HIDE_READS", "0")):
+            page = []
+        elif os.getenv("READ_ERROR") == "api":
+            sys.exit("release list denied")
+        elif os.getenv("READ_ERROR") == "duplicate":
+            page *= 2
+        elif os.getenv("READ_ERROR") == "foreign":
+            release["target_commitish"] = "b" * 40
+        elif os.getenv("READ_ERROR") == "public":
+            release["draft"] = False
+    print(json.dumps([page]))
     sys.exit(0)
 if args[:2] == ["release", "create"]:
+    with Path("creates").open("a") as log:
+        print(args[2], file=log)
     assert release is None and "--draft" in args and "--latest=false" in args
     sha = args[args.index("--target") + 1]
     assert sha == os.environ["NODE_STAGE_COMMIT"]
@@ -371,7 +391,7 @@ else:
                               "digest": "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest()})
 state.write_text(json.dumps(release))
 MOCK
-chmod +x "$tmp/bin/curl" "$tmp/bin/gh"
+chmod +x "$tmp/bin/curl" "$tmp/bin/gh" "$tmp/bin/sleep"
 (
   unset RELEASE_FIXTURE_DIR GH_BIN
   export GITHUB_TOKEN=offline-test-only PATH="$tmp/bin:$PATH"
@@ -380,8 +400,39 @@ chmod +x "$tmp/bin/curl" "$tmp/bin/gh"
     NODE_VERSION="$revision" TARGET_ARCH="$platform" GITHUB_OUTPUT="$tmp/staged-$platform" bash publish.sh
     cmp "$tmp/$platform" "$tmp/staged-$platform"
   done
+  [[ ! -e delays && "$(< creates)" == "node-$revision" ]]
   jq -e '.draft and (.assets | length == 6)' fake-drafts.json >/dev/null
   NODE_VERSION="$revision" NODE_STAGE_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb must_fail bash publish.sh
   grep -q 'different build commit' "$tmp/rejected.err"
+  echo "ok  both architectures use the same private draft, pinned to the tested workflow commit"
+
+  export NODE_VERSION="$revision" GITHUB_OUTPUT="$tmp/retry-output"
+  expected_delays=$'1\n2\n4\n8\n15\n30'
+  reset_draft() {
+    rm -f fake-drafts.json reads creates delays "$GITHUB_OUTPUT"
+  }
+
+  # The first six successful list calls after creation omit the new draft.
+  reset_draft
+  HIDE_READS=6 bash publish.sh
+  [[ "$(< delays)" == "$expected_delays" && "$(< creates)" == "node-$revision" ]]
+  cmp "$tmp/x64" "$GITHUB_OUTPUT"
+  jq -e '.draft and (.assets | length == 3)' fake-drafts.json >/dev/null
+
+  reset_draft
+  HIDE_READS=7 must_fail bash publish.sh
+  grep -Fq 'failed to confirm the workflow draft' "$tmp/rejected.err"
+  [[ "$(< delays)" == "$expected_delays" && "$(wc -l < reads)" == 7 ]]
+  [[ "$(< creates)" == "node-$revision" && ! -s "$GITHUB_OUTPUT" ]]
+  jq -e '.assets == []' fake-drafts.json >/dev/null
+
+  # Once a delayed read returns a conflict or an API error, stop immediately.
+  for error in api duplicate foreign public; do
+    reset_draft
+    HIDE_READS=1 READ_ERROR="$error" must_fail bash publish.sh
+    [[ "$(< delays)" == 1 && "$(wc -l < reads)" == 2 ]]
+    [[ "$(< creates)" == "node-$revision" && ! -s "$GITHUB_OUTPUT" ]]
+    jq -e '.assets == []' fake-drafts.json >/dev/null
+  done
 )
-echo "ok  both architectures use the same private draft, pinned to the tested workflow commit"
+echo "ok  draft visibility retries are bounded and never repeat creation or bypass checks"
