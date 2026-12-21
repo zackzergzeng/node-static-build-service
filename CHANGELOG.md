@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- [Release health](https://github.com/zackzergzeng/node-static-build-service/pull/17)
+  checks build failures, missed schedules, release delays and incomplete
+  packages. An optional GitHub issue stays open until all checks recover.
+- [Release inventory and lock checks](https://github.com/zackzergzeng/node-static-build-service/pull/18)
+  detect missing or replaced releases, moved tags and missing historical
+  assets. After publication the finalizer reads back the same release by
+  ID to confirm GitHub has locked it.
+
+### Changed
+
+- The English and Chinese download examples now use
+  [Node.js v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1).
+  Both Linux architectures have archive and signature attestations.
+
+### Fixed
+
+- [Draft discovery](https://github.com/zackzergzeng/node-static-build-service/pull/16)
+  retries read-only lookups when GitHub takes time to list a newly created
+  draft. The publisher creates the draft only once.
+
 ## [0.2.0] - 2026-12-17
 
 This release updates the build service and its download verifier. The six

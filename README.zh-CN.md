@@ -10,11 +10,12 @@
 
 | 下载运行时 | 用 `uname -m` 选架构 | 解包前 |
 | --- | --- | --- |
-| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` 选 `linux-x64`，`aarch64` 选 `linux-arm64` | 下载同一版本和架构的六个文件，在可信的构建服务源码目录运行 [`verify-all`](#校验下载)。缺文件、缺证明或校验失败时请停止。 |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` 选 `linux-x64`，`aarch64` 选 `linux-arm64` | 下载同一版本和架构的六个文件，在可信的构建服务源码目录运行 [`verify-all`](#校验下载)。缺文件、缺证明或校验失败时请停止。 |
 
 上表是版本示例。请先看[全部发布记录](https://github.com/zackzergzeng/node-static-build-service/releases)中有没有更新或安全修订。
 GitHub 的 **Latest** 指向构建服务自身。从 `0.2.0` 开始，项目源码包内含验签脚本。
-三个首发 x64 压缩包以固定摘要代替归档构建证明，仍须通过签名和签名身份验证。
+v26.15.1 的两个架构均提供压缩包和 OpenPGP 签名的 GitHub 证明。
+[三个首发 x64 压缩包](#校验下载)以固定摘要代替归档构建证明，仍须通过签名和签名身份验证。
 
 自行构建只需一个常驻的 Alpine 容器，默认定时检查 [nodejs.org](https://nodejs.org/)
 上的 Node 24，按宿主机架构从源码编译。无需挂载 Docker socket 或启动嵌套 Docker。
@@ -377,7 +378,7 @@ Linux AArch64 选 `arm64`，Linux x86-64 选 `x64`。下载同一版本、同一
 `gh attestation verify` 的新版 GitHub CLI。
 
 ```sh
-version=v24.24.0
+version=v26.15.1
 arch=arm64
 archive="node-${version}-linux-${arch}.tar.xz"
 gh release download "node-${version}" --repo zackzergzeng/node-static-build-service \
@@ -479,6 +480,9 @@ Actions 摘要分别记录首次排队、等待执行器、构建、验收、上
   最近一次版本策略合入 `main` 的日期中较晚的一天，留出之后完整的一个 UTC 日。到期仍无正式发布时
   告警，草稿和预发布版均不算。已公开的 x64 或 ARM64 附件缺失或异常时立即告警。
   每日审计仍负责下载验签。
+- 新补丁发布后，本仓库仍会核对已登记的 Release ID、标签指向的提交和历史 Node 附件。
+  若版本消失或标签指向改变，请先排查原因。巡检时发现新版本已正式公开至少两分钟却
+  仍未锁定，就会告警。无法读到锁定状态时，已有告警会保持打开。
 
 默认只运行只读检查。想接收邮件，请在[个人通知设置](https://github.com/settings/notifications)
 选择 **System → Actions → Email**，可勾选 **Only notify for failed workflows**。
@@ -508,12 +512,12 @@ GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scri
 
 ```sh
 # 浏览器或 curl：
-# https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0
-# https://github.com/zackzergzeng/node-static-build-service/releases/download/node-v24.24.0/node-v24.24.0-linux-x64.tar.xz
+# https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1
+# https://github.com/zackzergzeng/node-static-build-service/releases/download/node-v26.15.1/node-v26.15.1-linux-x64.tar.xz
 
-gh release download node-v24.24.0 \
+gh release download node-v26.15.1 \
   --repo zackzergzeng/node-static-build-service \
-  --pattern 'node-v24.24.0-linux-x64.tar.xz*'
+  --pattern 'node-v26.15.1-linux-x64.tar.xz*'
 ```
 
 要查看已经发布的 Node 构建，打开仓库的 Releases 页面，或列出以 `node-v`
@@ -535,6 +539,8 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 编译作业在上传前将验收包的 SHA-256 写入作业摘要。签名作业用该值核对远端原件，签名后清理
 临时私钥，确认签名和证明有效后才上传三个签名文件。最后一个发布作业重新下载 12 个附件，核验两个架构的
 GPG 签名，并确认压缩包和签名的证明都来自本次提交，然后公开 Release，保留项目的 Latest 指向。
+本仓库的发布作业会按 ID 回读刚公开的 Release，累计最多等待 60 秒，让 GitHub 确认锁定。
+如果这一步失败，版本已经公开。请先核对发布页面和仓库设置，再重试检查，切勿重复发布。
 
 失败时请在临时产物保留期内到**原运行记录**重跑失败作业。新编译的摘要可能变化。
 遇到其他提交创建的草稿、已占用的标签、多余的附件或文件变更，发布会停止。
@@ -546,7 +552,7 @@ Release 仍可修改。
 执行与 `verify-all` 相同的验收，不运行下载的程序，也不会自动补签。查询异常和校验冲突
 只会排除出错的版本与架构，其余工作继续。失败目标会列入 Actions 摘要，整次运行标为失败。
 
-如果只缺校验文件或 manifest，发布作业会核验远端原件并补齐元数据，无需编译。
+如果未锁定的 Release 只缺校验文件或 manifest，发布作业会核验远端原件并补齐元数据，无需编译。
 若签名仍不完整且没有原始验收包，修复作业会提示手动补签。重新构建得到的不同摘要
 不能用于批准原包签名。
 
