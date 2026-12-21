@@ -55,7 +55,7 @@ ENV TZ=UTC \
     RUN_ON_START=0
 
 COPY check-and-build.sh entrypoint.sh .github/scripts/node-*.sh .github/scripts/node_*.py .github/scripts/node-smoke.js /usr/local/bin/
-COPY --chmod=0644 .github/scripts/release-policy.json /usr/local/bin/
+COPY --chmod=0644 .github/scripts/release-policy.json .github/scripts/release-inventory.json /usr/local/bin/
 COPY --chmod=0644 .github/scripts/licenses/*.txt /usr/local/bin/licenses/
 RUN python3 -B /usr/local/bin/node_platform.py image "$ALPINE_VERSION" "$MUSL_VERSION" \
  && chmod 0755 /usr/local/bin/licenses /usr/local/bin/check-and-build.sh /usr/local/bin/entrypoint.sh \

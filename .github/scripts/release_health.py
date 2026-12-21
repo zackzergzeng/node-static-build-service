@@ -10,6 +10,7 @@ import urllib.request
 
 from node_policy import policy
 from node_release_inventory import HISTORY, REPOSITORY, check_history, listed_releases, release_tags
+from platform_security import platform_checks
 
 BUILD = "build-node.yml"
 INDEX = "https://nodejs.org/dist/index.json"
@@ -22,6 +23,8 @@ ALERTS = {
     "assets": "A public package is incomplete",
     "history": "A recorded release or tag is missing or has changed",
     "lock": "A new public release is still mutable",
+    "alpine": "An Alpine repository used by the builder or a shipped runtime is out of support",
+    "musl": "A build or published runtime predates an Alpine musl security fix",
 }
 READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError)
 
@@ -184,7 +187,8 @@ def report(repo, now):
              f"[Build runs](https://github.com/{repo}/actions/workflows/{BUILD}) · "
              f"[Releases](https://github.com/{repo}/releases) · [Node.js index]({INDEX})", ""]
     statuses = set()
-    for label, checks in (("Build history", build_checks), ("Package inventory", package_checks)):
+    for label, checks in (("Build history", build_checks), ("Package inventory", package_checks),
+                          ("Platform security", platform_checks)):
         try:
             for code, message in checks(repo, now):
                 statuses.add(code)

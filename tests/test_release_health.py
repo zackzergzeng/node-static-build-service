@@ -18,7 +18,8 @@ sys.path.insert(0, str(ROOT / ".github/scripts"))
 import release_health as health
 import release_health_issue as issue
 from node_policy import Policy
-from node_release_inventory import BEFORE_LOCK, HISTORY, REPOSITORY, check_history, release_tags
+from node_release_inventory import (BEFORE_LOCK, HISTORY, RELEASES, REPOSITORY, check_history,
+                                    release_tags, validate_inventory)
 
 REPO = "example/builds"
 NOW = datetime(2026, 12, 19, 7, tzinfo=timezone.utc)
@@ -54,6 +55,7 @@ class HealthTests(unittest.TestCase):
         self.enterContext(patch.object(health, "policy", return_value=self.rules))
         self.enterContext(patch.object(health, "index", return_value=self.sources))
         self.enterContext(patch.object(health, "get", side_effect=self.get))
+        self.platform = self.enterContext(patch.object(health, "platform_checks", return_value=[]))
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.output = folder / "outputs"
         self.summary = folder / "summary"
@@ -164,6 +166,14 @@ class HealthTests(unittest.TestCase):
         health.get.side_effect = ValueError("API failure")
         self.check("unknown")
 
+    def test_platform_alerts_and_incomplete_checks_never_report_recovery(self):
+        self.platform.return_value = [("alpine", "Overdue"), ("musl", "Security update")]
+        self.assertIn("Security update", self.check("alert-alpine-musl"))
+        self.platform.return_value = [("unknown", "No SecDB")]
+        self.check("unknown")
+        self.runs.append(run(3, 0, "failure"))
+        self.check("alert-build")
+
 
 class InventoryTests(unittest.TestCase):
     def setUp(self):
@@ -191,6 +201,18 @@ class InventoryTests(unittest.TestCase):
             self.assertIn("recorded commit", self.findings()[0][1])
         del self.tags[TAG]
         self.assertEqual(self.findings()[0][0], "history")
+
+    def test_recorded_ids_commits_and_platforms_cannot_change(self):
+        sample = dict(RELEASES[TAG], id=55)
+        items = RELEASES | {"node-v26.78.1": sample}
+        validate_inventory(items, RELEASES)
+        with self.assertRaisesRegex(ValueError, "cannot replace or remove"):
+            validate_inventory(RELEASES, items)
+        for change in ({"id": True}, {"commit": "z" * 40}, {"commit": "a" * 40},
+                       {"alpine": "3.22"}, {"musl": "1.2.6-r9"}, {"musl": "wrong"},
+                       {"alpine": "../another"}, {"id": RELEASES[TAG]["id"]}, {"extra": 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_inventory(items | {"node-v26.78.1": sample | change}, items)
 
     def test_new_node_revisions_and_project_releases_must_lock_even_after_recording(self):
         for tag in (TAG + "-r2", "node-v26.99.0", "0.99.0"):
@@ -226,6 +248,7 @@ class InventoryTests(unittest.TestCase):
         output = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outputs"
         self.enterContext(patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=""))
         self.enterContext(patch.object(health, "build_checks", return_value=[]))
+        self.enterContext(patch.object(health, "platform_checks", return_value=[]))
         self.enterContext(patch.object(health, "index", return_value=[source]))
         self.enterContext(patch.object(health, "policy", return_value=Policy({
             "tracked_majors": [26], "verify_only_majors": [22, 24], "regression_version": "v26.13.1"})))
@@ -271,6 +294,7 @@ class IssueTests(unittest.TestCase):
         self.items.append(dict(payload, number=12, state="open", user={"login": "github-actions[bot]"}))
         self.write.reset_mock()
         issue.sync(REPO, "alert-lag", 3)
+        issue.sync(REPO, "alert-alpine-musl", 3)
         issue.sync(REPO, "alert-history-lock", 3)
         for bad in ("unknown", "pending", "", "alert-bogus"):
             with self.assertRaises(ValueError):

@@ -17,13 +17,19 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Check reviewed revision increments
+      - name: Check reviewed revisions and append-only release inventory
         if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git show "$BASE:.github/scripts/release-policy.json" > "$RUNNER_TEMP/previous-policy.json"
           python3 -B .github/scripts/node_policy.py transition "$RUNNER_TEMP/previous-policy.json"
+          inventory=.github/scripts/release-inventory.json
+          # The migration PR introduces this file. Later PRs must retain every record.
+          if git cat-file -e "$BASE:$inventory"; then
+            git show "$BASE:$inventory" > "$RUNNER_TEMP/previous-inventory.json"
+            python3 -B .github/scripts/node_release_inventory.py transition "$RUNNER_TEMP/previous-inventory.json"
+          fi
       - name: Verify and run ShellCheck
         shell: bash
         run: |
@@ -79,6 +85,8 @@ jobs:
           docker run --rm node-static-build-service check-and-build.sh --help
           docker run --rm --network none --user "$(id -u):$(id -g)" node-static-build-service \
             python3 -B /usr/local/bin/node_policy.py majors all
+          docker run --rm --network none --user "$(id -u):$(id -g)" node-static-build-service \
+            python3 -B /usr/local/bin/node_release_inventory.py transition /usr/local/bin/release-inventory.json
       - name: Check automatic parallelism under a 1.5 GiB memory limit
         run: |
           docker run --rm --network none --memory=1536m node-static-build-service bash -euc '

@@ -1,0 +1,114 @@
+"""Read-only Alpine lifecycle and musl security checks for the builder and shipped runtimes."""
+from datetime import date
+import json
+from pathlib import Path
+import re
+import urllib.request
+
+from node_platform import dockerfile_pins
+from node_release_inventory import RELEASES, REPOSITORY
+
+DOCKERFILE = Path(__file__).resolve().parents[2] / "Dockerfile"
+ARCHES = ("x86_64", "aarch64")
+LIMIT = 16 * 1024 * 1024
+LIFECYCLE = "https://alpinelinux.org/releases.json"
+READ_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError)
+
+
+def fetch(url):
+    with urllib.request.urlopen(url, timeout=30) as response:
+        data = response.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError("upstream response too large")
+    return data
+
+
+def version_key(value):
+    # Handle stable musl releases and the historical _pre fixes in SecDB.
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:_pre([0-9]+))?-r([0-9]+)", value)
+    if not match:
+        raise ValueError("unrecognized musl fix version in SecDB, review manually")
+    major, minor, patch, pre, revision = match.groups()
+    return int(major), int(minor), int(patch), pre is None, int(pre or 0), int(revision)
+
+
+def security_fixes(series, data):
+    if (data["distroversion"] != f"v{series}" or data["reponame"] != "main"
+            or not set(ARCHES) <= set(data["archs"])):
+        raise ValueError("unexpected Alpine security database")
+    entries = [p["pkg"]["secfixes"] for p in data["packages"] if p["pkg"]["name"] == "musl"]
+    if len(entries) != 1 or not isinstance(entries[0], dict) or not entries[0]:
+        raise ValueError("missing or ambiguous musl fixes in SecDB")
+    if any(not isinstance(notes, list) or not notes or not all(isinstance(note, str) and note.strip() for note in notes)
+           for notes in entries[0].values()):
+        raise ValueError("malformed musl security notes")
+    return {version: sorted({cve for note in entries[0][version] for cve in re.findall(r"CVE-[0-9]{4}-[0-9]+", note)})
+            for version in sorted(entries[0], key=version_key)}
+
+
+def support_dates(data, series):
+    branches = [r for r in data["release_branches"] if r["rel_branch"] == "v" + series]
+    if len(branches) != 1:
+        raise ValueError("unknown or ambiguous Alpine branch")
+    branch = branches[0]
+    repos = [repo for repo in branch["repos"] if repo["name"] in ("main", "community")]
+    dates = {repo["name"]: date.fromisoformat(repo.get("eol_date") or branch["eol_date"]) for repo in repos}
+    if len(repos) != 2 or set(dates) != {"main", "community"}:
+        raise ValueError("missing Alpine repository support dates")
+    return dates
+
+
+def platforms(repo):
+    """A recorded -rN supersedes the same source version only, never another patch."""
+    image, revision = dockerfile_pins(DOCKERFILE)
+    branch = ".".join(image.partition("@")[0].split(".")[:2])
+    groups = {branch: {revision: ["builder"]}}
+    if repo.casefold() == REPOSITORY:
+        current = {}
+        for tag in RELEASES:
+            if tag.startswith("node-"):
+                source, _, suffix = tag.partition("-r")
+                current[source] = max(current.get(source, (0, "")), (int(suffix or 1), tag))
+        for _, tag in sorted(current.values()):
+            record = RELEASES[tag]
+            groups.setdefault(record["alpine"], {}).setdefault(record["musl"], []).append(tag)
+    return branch, groups
+
+
+def platform_checks(repo, now):
+    """Read vendor data directly. A mirror or image refresh alone is not a security finding."""
+    builder, groups = platforms(repo)
+    try:
+        lifecycle = json.loads(fetch(LIFECYCLE))
+        if not isinstance(lifecycle, dict):
+            raise ValueError("invalid lifecycle response")
+    except READ_ERRORS:
+        lifecycle = None
+        yield "unknown", "Alpine support dates could not be read."
+
+    for series, targets in groups.items():
+        # The builder needs both repositories. Shipped static musl comes from main.
+        if lifecycle is not None:
+            try:
+                dates = support_dates(lifecycle, series)
+                for name in (("main", "community") if series == builder else ("main",)):
+                    if now.date() >= dates[name]:
+                        yield "alpine", f"Alpine {series} {name} support ended {dates[name]}. Review the build platform."
+            except READ_ERRORS:
+                yield "unknown", f"Alpine {series} support dates could not be verified."
+
+        url = f"https://secdb.alpinelinux.org/v{series}/main.json"
+        try:
+            fixes = security_fixes(series, json.loads(fetch(url)))
+        except READ_ERRORS:
+            yield "unknown", f"Could not verify musl security fixes for Alpine {series} at {url}."
+            continue
+        for revision, labels in targets.items():
+            missing = [v for v in fixes if version_key(v) > version_key(revision)]
+            scope = f"Alpine {series} musl {revision} ({', '.join(labels)})"
+            if missing:
+                cves = sorted({cve for version in missing for cve in fixes[version]})
+                yield "musl", (f"{scope} predates the {missing[-1]} security fix. "
+                               f"Review {' '.join(cves)} at {url} before choosing a rebuild.")
+            else:
+                yield "", f"{scope} covers the fixes listed in SecDB through {next(reversed(fixes))}."

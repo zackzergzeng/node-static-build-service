@@ -5,22 +5,48 @@ from pathlib import Path
 import re
 import sys
 
+from node_metadata import read_json
+from node_platform import MUSL
+
 REPOSITORY = "zackzergzeng/node-static-build-service"
-# Tag -> (GitHub release ID, peeled commit). Keep this list independent from
-# signature exceptions and the rolling list of latest upstream versions.
-HISTORY = {
-    "0.1.0": (479238840, "9b1f48ffc9f3ee961b8063bd4077cd07ad8a7547"),
-    "0.2.0": (486375294, "0fb5830ceb695d8d279ca19c6f7aaf59e1c9125e"),
-    "node-v22.24.0": (479234546, "1997a99634e6f4d2443495c8a617102a9aa94c80"),
-    "node-v24.24.0": (479234628, "1997a99634e6f4d2443495c8a617102a9aa94c80"),
-    "node-v26.15.0": (479234676, "1997a99634e6f4d2443495c8a617102a9aa94c80"),
-    "node-v26.15.1": (487447907, "0fb5830ceb695d8d279ca19c6f7aaf59e1c9125e"),
-}
+INVENTORY = Path(__file__).resolve().with_name("release-inventory.json")
 # Only these six IDs predate the setting. Recording a later release in
 # HISTORY must never give it a lock or provenance exception.
 BEFORE_LOCK = frozenset({479238840, 486375294, 479234546, 479234628, 479234676, 487447907})
 NODE_TAG = re.compile(r"node-v[1-9][0-9]*\.[0-9]+\.[0-9]+(?:-r[1-9][0-9]*)?")
 SERVICE_TAG = re.compile(r"v?[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def validate_inventory(records, previous=None):
+    """Accept additions only. Platform data describes the build of that exact tag."""
+    if not isinstance(records, dict):
+        raise ValueError("expected a release inventory object")
+    ids = set()
+    for tag, item in records.items():
+        node = NODE_TAG.fullmatch(tag)
+        if not node and not SERVICE_TAG.fullmatch(tag):
+            raise ValueError("unexpected inventory tag")
+        keys = {"id", "commit", "alpine", "musl"} if node else {"id", "commit"}
+        if not isinstance(item, dict) or set(item) != keys:
+            raise ValueError(f"invalid inventory fields for {tag}")
+        if type(item["id"]) is not int or item["id"] <= 0 or item["id"] in ids:
+            raise ValueError(f"invalid or duplicate release ID for {tag}")
+        ids.add(item["id"])
+        if not isinstance(item["commit"], str) or not re.fullmatch("[0-9a-f]{40}", item["commit"]):
+            raise ValueError(f"invalid release commit for {tag}")
+        if node and (not isinstance(item["alpine"], str) or not re.fullmatch(r"3\.[0-9]+", item["alpine"])
+                     or not isinstance(item["musl"], str) or not MUSL.fullmatch(item["musl"])):
+            raise ValueError(f"invalid runtime platform for {tag}")
+    if not BEFORE_LOCK <= ids:
+        raise ValueError("missing original releases in inventory")
+    for tag, entry in (previous or {}).items():
+        if records.get(tag) != entry:
+            raise ValueError(f"{tag}: cannot replace or remove a recorded release")
+    return records
+
+
+RELEASES = validate_inventory(read_json(INVENTORY))
+HISTORY = {tag: (item["id"], item["commit"]) for tag, item in RELEASES.items()}
 
 
 def recorded(repo, tag, release):
@@ -110,6 +136,9 @@ def release_tags(pages):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "transition":
+        validate_inventory(RELEASES, validate_inventory(read_json(Path(sys.argv[2]))))
+        sys.exit(0)
     repo, tag, status, path, archive = sys.argv[1:]
     try:
         if repo.casefold() == REPOSITORY and tag in HISTORY:
