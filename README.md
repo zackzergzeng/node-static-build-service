@@ -566,6 +566,45 @@ serializes uploads to the same tag. Each tested package has independent
 signing and provenance jobs. Private repositories skip lookup, compilation
 and publishing.
 
+### Release health alerts
+
+[Release health](.github/workflows/release-health.yml) checks the public
+repository after a build on `main` and independently at 02:37, 08:37, 14:37
+and 20:37 UTC. To check now, choose **Actions → Release health → Run
+workflow** on `main`. The run summary links to the relevant build and releases.
+
+- A failed or cancelled release build raises an alert. PR builds and
+  exact-version artifact tests do not count. A manual build cannot clear
+  a failed daily check.
+- A disabled build workflow or no completed daily run created in the past
+  36 hours raises a schedule alert. Rerunning an old job keeps its original date.
+- Each tracked major needs the latest stable source release, including its
+  approved `-rN` revision. Allow one full UTC day after the later of the Node
+  index date and the date the last policy change reached `main`. A draft or prerelease does
+  not count. A public release with missing or invalid x64 or ARM64 assets
+  fails immediately. The daily audit still verifies downloads and signatures.
+
+By default only the read-only check runs. In [notification settings](https://github.com/settings/notifications),
+choose **System → Actions → Email** and optionally **Only notify for failed
+workflows**. GitHub routes scheduled notifications to the workflow creator,
+the last person to edit its cron schedule or the person who re-enabled it.
+See [GitHub's routing rules](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs).
+
+For one public issue per incident, enable Issues and set the repository variable
+`RELEASE_HEALTH_ISSUES` to `true` under **Settings → Secrets and variables →
+Actions → Variables**. Only the separate issue job gets Issues write access.
+It leaves the original alert in place until all checks pass. Pending builds,
+grace periods and unavailable data cannot close it. Delete the variable to stop
+issue updates. No webhook, personal token or release permission is needed.
+
+If all Actions schedules stop, this workflow also stops. An independent host
+can run the same read-only check from a full checkout of `main` with authenticated
+GitHub CLI (`gh api --slurp`) and Python 3.11 or later.
+
+```sh
+GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scripts/release_health.py
+```
+
 ### Fetching a build
 
 Do **not** use the repository's "Latest" release or

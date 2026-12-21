@@ -1,0 +1,202 @@
+"""Read-only release monitoring. The daily audit still verifies the actual bytes."""
+from datetime import date, datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import urllib.request
+
+from node_policy import policy
+
+BUILD = "build-node.yml"
+INDEX = "https://nodejs.org/dist/index.json"
+MAX_INTERVAL = timedelta(hours=36)
+SUFFIXES = ("", ".sha256", ".manifest.json", ".asc", ".pub.asc", ".asc.sigstore.json")
+ALERTS = {
+    "build": "A release build did not succeed",
+    "schedule": "The daily release check is disabled or overdue",
+    "lag": "A tracked Node.js release is overdue",
+    "assets": "A public package is incomplete",
+}
+READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError)
+
+
+def repository():
+    repo = os.environ["GITHUB_REPOSITORY"]
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII):
+        raise ValueError("invalid repository")
+    return repo
+
+
+def get(repo, path, *, pages=False):
+    options = ["--paginate", "--slurp"] if pages else []
+    data = json.loads(subprocess.check_output(
+        ["gh", "api", *options, f"repos/{repo}/{path}"], timeout=60))
+    if pages and (not isinstance(data, list) or not data):
+        raise ValueError("invalid GitHub response")
+    return data
+
+
+def index():
+    with urllib.request.urlopen(INDEX, timeout=30) as response:
+        data = json.load(response)
+    if not isinstance(data, list):
+        raise ValueError("expected the Node.js distribution index")
+    return data
+
+
+def timestamp(value):
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def build_checks(repo, now):
+    endpoint = f"actions/workflows/{BUILD}"
+    if get(repo, endpoint)["state"] != "active":
+        yield "schedule", "Build static Node.js is disabled. Check its Actions settings."
+
+    # Include the last two full UTC days. A rerun keeps its original creation
+    # date and must not make an abandoned schedule look current.
+    since = now.date() - timedelta(days=2)
+    pages = get(repo, f"{endpoint}/runs?branch=main&created=%3E%3D{since}&per_page=100", pages=True)
+    runs = {run["id"]: run for page in pages for run in page["workflow_runs"]}
+    if os.getenv("GITHUB_EVENT_NAME") == "workflow_run":
+        # The completion event can arrive before the runs endpoint updates.
+        # Never replace a newer rerun with an earlier attempt's event.
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())["workflow_run"]
+        current = runs.get(event["id"])
+        if not current or current["run_attempt"] <= event["run_attempt"]:
+            runs[event["id"]] = event
+
+    completed = []
+    for run in runs.values():
+        if run["head_branch"] != "main":
+            continue
+        # A dispatch with an exact Node version creates test artifacts only.
+        if run["event"] in ("schedule", "push") or (
+                run["event"] == "workflow_dispatch" and
+                re.fullmatch(r"Build static Node\.js \((all|[0-9]+)\)", run["display_title"])):
+            if run["status"] == "completed":
+                completed.append(run)
+            else:
+                yield "pending", f"Release build {int(run['id'])} is still running."
+
+    completed.sort(key=lambda run: (run["created_at"], run["id"]), reverse=True)
+    daily = next((run for run in completed if run["event"] == "schedule"), None)
+    if not daily or now - timestamp(daily["created_at"]) >= MAX_INTERVAL:
+        yield "schedule", "No completed daily run was created in the last 36 hours. Check scheduling and queued jobs."
+    else:
+        yield "", f"Last completed daily run started at {timestamp(daily['created_at']):%Y-%m-%d %H:%M} UTC."
+
+    # A failed daily build proves the scheduler ran. Report its failure
+    # separately, even if a later one-major manual build succeeded.
+    latest = completed[0] if completed else None
+    for run in (latest, daily if daily != latest else None):
+        if run and run["conclusion"] != "success":
+            link = f"https://github.com/{repo}/actions/runs/{int(run['id'])}"
+            kind = "daily" if run["event"] == "schedule" else "release"
+            yield "build", f"The latest {kind} build did not succeed. Inspect the original run at {link}"
+
+
+def asset_error(release, tag):
+    expected = {f"{tag}-linux-{arch}.tar.xz{suffix}"
+                for arch in ("x64", "arm64") for suffix in SUFFIXES}
+    assets = release["assets"]
+    valid = {a["name"] for a in assets
+             if a["state"] == "uploaded" and a["size"] > 0
+             and re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest") or "")}
+    # Only include expected names in workflow commands and Markdown.
+    if missing := expected - valid:
+        return "Missing or invalid files include " + ", ".join(sorted(missing))
+    if len(assets) != len(expected):
+        return "Unexpected extra or duplicate attachments"
+    return ""
+
+
+def policy_changed(directory=Path(__file__).resolve().parent):
+    # A PR may wait days before merging. Date the policy by its arrival on
+    # main, using the same checkout as the policy we actually evaluated.
+    stamp = subprocess.check_output(
+        ["git", "log", "-1", "--first-parent", "--format=%ct", "--", "release-policy.json"],
+        cwd=directory, timeout=15)
+    return datetime.fromtimestamp(int(stamp), timezone.utc).date()
+
+
+def package_checks(repo, now):
+    rules = policy()
+    sources = index()
+    releases = {}
+    for page in get(repo, "releases?per_page=100", pages=True):
+        for item in page:
+            if item["draft"] is False and item["prerelease"] is False and item["published_at"]:
+                releases[item["tag_name"]] = item
+
+    policy_date = None
+    for major in rules.tracked:
+        # Match select_version in node-common.sh, including its source requirement.
+        source = next((s for s in sources if rules.allows(s["version"]) and
+                       s["version"].startswith(f"v{major}.") and "src" in s.get("files", [])), None)
+        if not source:
+            yield "unknown", f"No stable Node.js {major} source found in the upstream index."
+            continue
+        tag = "node-" + rules.target(source["version"])
+        if tag in releases:
+            error = asset_error(releases[tag], tag)
+            if error:
+                yield "assets", f"{tag} failed the asset check. {error}."
+            else:
+                yield "", f"{tag} has all 12 x64 and ARM64 assets."
+            continue
+
+        # Upstream supplies a calendar date, not an exact time. Allow the
+        # following full UTC day for the daily job, also for a new -rN policy.
+        if policy_date is None:
+            policy_date = policy_changed()
+        start = max(date.fromisoformat(source["date"]), policy_date)
+        deadline = start + timedelta(days=2)
+        if now.date() >= deadline:
+            yield "lag", f"{tag} is overdue. Check the build plan and any unpublished draft."
+        else:
+            yield "pending", f"{tag} is pending until {deadline} 00:00 UTC."
+
+
+def report(repo, now):
+    lines = ["## Release health", "",
+             f"[Build runs](https://github.com/{repo}/actions/workflows/{BUILD}) · "
+             f"[Releases](https://github.com/{repo}/releases) · [Node.js index]({INDEX})", ""]
+    statuses = set()
+    for label, checks in (("Build history", build_checks), ("Package inventory", package_checks)):
+        try:
+            for code, message in checks(repo, now):
+                statuses.add(code)
+                if code in ALERTS or code == "unknown":
+                    print("::error::" + message)
+                title = "Alert" if code in ALERTS else (code.capitalize() or "Info")
+                lines.append(f"- **{title}** {message}")
+        except READ_ERRORS as error:
+            # An unavailable API proves neither a missing release nor recovery.
+            statuses.add("unknown")
+            message = f"{label} could not be checked ({type(error).__name__}). Retry before assuming recovery."
+            print("::error::" + message)
+            lines.append("- **Unknown** " + message)
+    summary = "\n".join(lines) + "\n"
+    print(summary)
+    if path := os.getenv("GITHUB_STEP_SUMMARY"):
+        with Path(path).open("a") as output:
+            output.write(summary)
+    alerts = statuses & ALERTS.keys()
+    if alerts:
+        result = "alert-" + "-".join(sorted(alerts))
+    elif "unknown" in statuses:
+        result = "unknown"
+    else:
+        result = "pending" if "pending" in statuses else "healthy"
+    if path := os.getenv("GITHUB_OUTPUT"):
+        with Path(path).open("a") as output:
+            print(f"health={result}", file=output)
+    return 0 if result in ("healthy", "pending") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(report(repository(), datetime.now(timezone.utc)))

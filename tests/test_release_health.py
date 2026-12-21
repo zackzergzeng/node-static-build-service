@@ -1,0 +1,255 @@
+"""Offline release health and issue lifecycle tests."""
+from contextlib import redirect_stdout
+from datetime import date, datetime, timedelta, timezone
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / ".github/scripts"))
+import release_health as health
+import release_health_issue as issue
+from node_policy import Policy
+
+REPO = "example/builds"
+NOW = datetime(2026, 12, 19, 7, tzinfo=timezone.utc)
+TAG = "node-v26.15.1"
+
+
+def run(number, age, result="success", event="schedule", target="all"):
+    return {"id": number, "run_attempt": 1, "event": event, "head_branch": "main",
+            "created_at": (NOW - timedelta(hours=age)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "status": "completed" if result else "in_progress", "conclusion": result,
+            "display_title": f"Build static Node.js ({target})"}
+
+
+def release(tag=TAG):
+    return {"tag_name": tag, "draft": False, "prerelease": False, "published_at": "2026-12-19T06:12:47Z",
+            "assets": [{"name": f"{tag}-linux-{arch}.tar.xz{suffix}", "state": "uploaded",
+                        "size": 500, "digest": "sha256:" + "a" * 64}
+                       for arch in ("x64", "arm64")
+                       for suffix in ("", ".asc", ".asc.sigstore.json", ".pub.asc", ".sha256", ".manifest.json")]}
+
+
+class HealthTests(unittest.TestCase):
+    def setUp(self):
+        self.state = "active"
+        self.runs = [run(1, 26), run(2, 2)]
+        self.changed = self.enterContext(patch.object(health, "policy_changed", return_value=date(2026, 12, 1)))
+        self.rules = Policy({"tracked_majors": [26], "verify_only_majors": [22],
+                             "regression_version": "v26.13.1"})
+        self.sources = [{"version": v, "files": files, "date": "2026-12-17"} for v, files in [
+            ("v26.16.0-rc.1", ["src"]), ("v26.15.2", ["linux-x64"]), ("v26.15.1", ["src"]),
+            ("v26.15.0", ["src"]), ("v22.24.0", ["src"])]]
+        self.releases = [release()]
+        self.enterContext(patch.object(health, "policy", return_value=self.rules))
+        self.enterContext(patch.object(health, "index", return_value=self.sources))
+        self.enterContext(patch.object(health, "get", side_effect=self.get))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = folder / "outputs"
+        self.summary = folder / "summary"
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="schedule", GITHUB_OUTPUT=str(self.output),
+                                     GITHUB_STEP_SUMMARY=str(self.summary)))
+
+    def get(self, repo, path, *, pages=False):
+        self.assertEqual(repo, REPO)
+        if path == "actions/workflows/build-node.yml":
+            return {"state": self.state}
+        if path.startswith("actions/workflows/build-node.yml/runs?branch=main&") and pages:
+            return [{"workflow_runs": self.runs[:1]}, {"workflow_runs": self.runs[1:]}]
+        if path == "releases?per_page=100" and pages:
+            return [[release("0.2.0"), release("node-v26.15.0")], self.releases]
+        self.fail(path)
+
+    def check(self, expected, now=NOW):
+        self.summary.write_text("")
+        self.output.write_text("")
+        failed = expected not in ("healthy", "pending")
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(health.report(REPO, now), int(failed))
+        self.assertEqual(self.output.read_text(), f"health={expected}\n")
+        self.assertEqual("::error::" in log.getvalue(), failed)
+        return self.summary.read_text()
+
+    def test_newest_stable_source_on_second_page_and_no_historical_backfill(self):
+        summary = self.check("healthy")
+        self.assertIn(TAG, summary)
+        self.assertNotIn("node-v22", summary)
+        self.assertNotIn("node-v26.15.0", summary)
+
+    def test_failures_remain_visible_until_a_new_success(self):
+        self.runs += [run(3, 1, "failure"), run(4, 0.5, None),
+                      run(5, 0.25, event="workflow_dispatch", target="26")]
+        self.assertIn("actions/runs/3", self.check("alert-build"))
+        self.runs.append(run(6, 0.1))
+        self.check("pending")
+        self.runs = [r for r in self.runs if r["status"] == "completed"]
+        self.check("healthy")
+        self.runs.append(run(7, 0, "cancelled", event="workflow_dispatch", target="22"))
+        self.assertIn("actions/runs/7", self.check("alert-build"))
+
+    def test_completion_event_bridges_list_delay_but_cannot_replace_a_newer_attempt(self):
+        event = self.output.with_name("event")
+        event.write_text(json.dumps({"workflow_run": run(3, 1, "failure")}))
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_run", GITHUB_EVENT_PATH=str(event)):
+            self.assertIn("actions/runs/3", self.check("alert-build"))
+            self.runs.append(run(3, 1, None))
+            self.check("alert-build")
+            self.runs[-1] = dict(run(3, 1), run_attempt=2)
+            self.check("healthy")
+
+    def test_heartbeat_requires_a_recent_completed_scheduled_run(self):
+        self.runs = [run(1, 36), run(2, 1, None), run(3, 0, event="push")]
+        self.check("alert-schedule")
+        self.runs = [run(1, 46), run(2, 22, "failure")]
+        self.check("alert-build")
+        self.runs = []
+        self.check("alert-schedule")
+        self.runs = [run(1, 35), run(2, 1, "failure", "pull_request"),
+                     run(3, 0.5, "failure", "workflow_dispatch", "v26.13.1"),
+                     dict(run(4, 0, "failure"), head_branch="other")]
+        self.check("healthy")
+        self.state = "disabled_inactivity"
+        self.assertIn("disabled", self.check("alert-schedule"))
+
+    def test_missing_public_release_gets_one_full_utc_day(self):
+        self.releases = [dict(release(), draft=True), dict(release(), prerelease=True)]
+        deadline = NOW.replace(hour=0)
+        self.runs = [run(1, 20)]
+        self.assertIn("pending", self.check("pending", deadline - timedelta(seconds=1)))
+        self.assertIn("overdue", self.check("alert-lag", deadline))
+
+    def test_revision_must_match_policy_and_gets_its_own_grace_period(self):
+        self.rules.rebuilds["v26.15.1"] = 2
+        self.changed.return_value = date(2026, 12, 18)
+        self.assertIn(TAG + "-r2 is pending", self.check("pending"))
+        self.changed.return_value = date(2026, 12, 17)
+        self.check("alert-lag")
+        self.releases.append(release(TAG + "-r2"))
+        self.check("healthy")
+
+    def test_public_release_requires_both_sets_of_six_uploaded_assets(self):
+        for change in ({"state": "starter"}, {"digest": None}, {"size": 0},
+                       {"name": "other"}, {"name": TAG + "-linux-x64.tar.xz"}):
+            self.releases = [release()]
+            self.releases[0]["assets"][-1].update(change)
+            self.check("alert-assets")
+        self.releases[0]["assets"].pop()
+        self.assertIn(TAG + "-linux-arm64.tar.xz.manifest.json", self.check("alert-assets"))
+        self.releases = [release()]
+        self.releases[0]["assets"].append(dict(release()["assets"][0], name="::warning::untrusted"))
+        self.assertNotIn("untrusted", self.check("alert-assets"))
+
+    def test_missing_upstream_line_does_not_hide_another_overdue_tag(self):
+        health.policy.return_value = Policy({
+            "tracked_majors": [24, 26], "verify_only_majors": [], "regression_version": "v26.13.1"})
+        self.assertIn("No stable Node.js 24", self.check("unknown"))
+        self.releases = []
+        self.assertIn("overdue", self.check("alert-lag"))
+
+    def test_unreadable_data_cannot_report_recovery_or_mask_a_known_failure(self):
+        health.index.side_effect = TimeoutError("::error::untrusted upstream message")
+        self.assertNotIn("untrusted", self.check("unknown"))
+        self.runs.append(run(3, 0, "failure"))
+        self.check("alert-build")
+        health.get.side_effect = ValueError("API failure")
+        self.check("unknown")
+
+
+class IssueTests(unittest.TestCase):
+    def setUp(self):
+        self.items = []
+        self.enterContext(patch.object(issue, "get", return_value=[[], self.items]))
+        self.write = self.enterContext(patch.object(issue, "write"))
+        self.enterContext(redirect_stdout(io.StringIO()))
+
+    def test_one_bot_issue_until_full_recovery(self):
+        issue.sync(REPO, "healthy", 1)
+        self.write.assert_not_called()
+        issue.sync(REPO, "alert-build-lag", 2)
+        self.write.assert_called_once()
+        repo, method, path, payload = self.write.call_args.args
+        self.assertEqual((repo, method, path), (REPO, "POST", "issues"))
+        self.assertIn("actions/runs/2", payload["body"])
+        payload["body"] = payload["body"].replace("\n", "\r\n")
+        self.items.append(dict(payload, number=12, state="open", user={"login": "github-actions[bot]"}))
+        self.write.reset_mock()
+        issue.sync(REPO, "alert-lag", 3)
+        for bad in ("unknown", "pending", "", "alert-bogus"):
+            with self.assertRaises(ValueError):
+                issue.sync(REPO, bad, 4)
+        self.write.assert_not_called()
+        issue.sync(REPO, "healthy", 5)
+        self.write.assert_called_once_with(REPO, "PATCH", "issues/12", {"state": "closed", "state_reason": "completed"})
+
+    def test_leave_forged_markers_pull_requests_and_ambiguous_matches_alone(self):
+        original = dict(number=9, user={"login": "github-actions[bot]"}, state="open", body=issue.MARKER + "\n")
+        self.items.extend([dict(original, user={"login": "someone"}), dict(original, pull_request={}),
+                           dict(original, state="closed"), dict(original, body="user text")])
+        issue.sync(REPO, "healthy", 1)
+        self.items.extend([original, dict(original, number=10)])
+        with self.assertRaisesRegex(ValueError, "multiple"):
+            issue.sync(REPO, "healthy", 2)
+        self.write.assert_not_called()
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_policy_grace_starts_at_merge_even_after_a_long_review(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def git(*args, day=1):
+            stamp = f"2026-12-{day:02d}T12:00:00Z"
+            env = dict(PATH=os.environ["PATH"], HOME=str(folder), GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+            subprocess.check_call(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                                  cwd=folder, env=env)
+
+        git("init", "-q", "-b", "main")
+        policy_file = folder / "release-policy.json"
+        policy_file.write_text("before")
+        git("add", ".")
+        git("commit", "-qm", "Initial policy")
+        git("switch", "-qc", "revision")
+        policy_file.write_text("after")
+        git("commit", "-qam", "Review", day=2)
+        git("switch", "-q", "main")
+        git("merge", "-q", "--no-ff", "revision", "-m", "Adopt revision", day=9)
+        git("commit", "-q", "--allow-empty", "-m", "Unrelated", day=10)
+        self.assertEqual(health.policy_changed(folder), date(2026, 12, 9))
+
+    def test_only_trusted_default_branch_and_opt_in_writer(self):
+        workflows = ROOT / ".github/workflows"
+        workflow = yaml.safe_load((workflows / "release-health.yml").read_text())
+        build = yaml.safe_load((workflows / "build-node.yml").read_text())
+        events = workflow[True]  # YAML 1.1 parses 'on' as True
+        self.assertEqual(set(events), {"schedule", "workflow_dispatch", "workflow_run"})
+        self.assertEqual(events["workflow_run"]["workflows"], [build["name"]])
+        self.assertEqual(events["workflow_run"]["branches"], ["main"])
+        self.assertFalse(workflow["concurrency"]["cancel-in-progress"])
+        self.assertEqual(workflow["permissions"], {})
+        check, writer = workflow["jobs"]["check"], workflow["jobs"]["issue"]
+        self.assertEqual(check["permissions"], {"actions": "read", "contents": "read"})
+        self.assertEqual(check["steps"][0]["with"]["fetch-depth"], 0)
+        self.assertIn("workflow_run.head_repository.full_name == github.repository", check["if"])
+        self.assertIn("workflow_run.path == '.github/workflows/build-node.yml'", check["if"])
+        self.assertNotIn("pull_request", check["if"])
+        self.assertEqual(writer["needs"], "check")
+        self.assertIn("vars.RELEASE_HEALTH_ISSUES == 'true'", writer["if"])
+        self.assertIn("needs.check.outputs.health == 'healthy'", writer["if"])
+        self.assertEqual(writer["permissions"], {"contents": "read", "issues": "write"})
+        for job in (check, writer):
+            self.assertIn("github.ref == 'refs/heads/main'", job["if"])
+            checkout = job["steps"][0]
+            self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+            self.assertFalse(checkout["with"]["persist-credentials"])
+
+
+if __name__ == "__main__":
+    unittest.main()

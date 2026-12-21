@@ -1,0 +1,74 @@
+name: Release health
+
+on:
+  schedule:
+    - cron: '37 2,8,14,20 * * *'
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['Build static Node.js']
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+
+# Serialize the read / create / close sequence for a single incident.
+concurrency:
+  group: release-health-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check builds, schedule and public packages
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
+      github.event.repository.private == false && github.event.repository.fork == false &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.path == '.github/workflows/build-node.yml' &&
+        contains(fromJSON('["schedule","push","workflow_dispatch"]'), github.event.workflow_run.event)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      health: ${{ steps.report.outputs.health }}
+    steps:
+      # For workflow_run, github.sha is the default branch commit. Never
+      # check out the triggering head or consume its artifacts or caches.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          # Date version policy changes by their merge into main.
+          fetch-depth: 0
+      - name: Review release health
+        id: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/release_health.py
+
+  issue:
+    name: Update the optional release health issue
+    needs: check
+    if: >-
+      !cancelled() && vars.RELEASE_HEALTH_ISSUES == 'true' &&
+      github.ref == 'refs/heads/main' &&
+      ((needs.check.result == 'success' && needs.check.outputs.health == 'healthy') ||
+       (needs.check.result == 'failure' && startsWith(needs.check.outputs.health, 'alert-')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Open once on failure or close after recovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_HEALTH_ISSUES: ${{ vars.RELEASE_HEALTH_ISSUES }}
+          RELEASE_HEALTH: ${{ needs.check.outputs.health }}
+        run: python3 -B .github/scripts/release_health_issue.py
