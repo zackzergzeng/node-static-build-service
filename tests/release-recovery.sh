@@ -74,8 +74,32 @@ must_fail() {
   fi
 }
 
+printf '[{"version":"v26.15.1","files":["src"]}]\n' > "$tmp/recorded.json"
+printf '404\n' > "$RELEASE_FIXTURE_DIR/node-v26.15.1.http"
+must_fail bash "$script" plan --repo zackzergzeng/node-static-build-service \
+  --index "$tmp/recorded.json" --majors 26 --arch all
+[[ ! -s "$tmp/rejected.out" ]]
+grep -Fq 'node-v26.15.1 missing release' "$tmp/rejected.err"
+printf '200\n' > "$RELEASE_FIXTURE_DIR/node-v26.15.1.http"
+printf '%s\n' '{"id":487447907,"tag_name":"node-v26.15.1","draft":false,"prerelease":false,"assets":[]}' \
+  > "$RELEASE_FIXTURE_DIR/node-v26.15.1.json"
+must_fail bash "$script" plan --repo zackzergzeng/node-static-build-service \
+  --index "$tmp/recorded.json" --majors 26 --arch all
+[[ ! -s "$tmp/rejected.out" ]]
+grep -Fq 'lost node-v26.15.1-linux-arm64.tar.xz' "$tmp/rejected.err"
+echo "ok  a missing recorded release cannot trigger an automatic rebuild"
+
 reset_remote
 bundle first
+printf '{"assets":[],"immutable":true}\n' > "$RELEASE_FIXTURE_DIR/$tag.json"
+must_fail plan
+grep -Fq "$tag is immutable" "$tmp/rejected.err"
+must_fail publish
+grep -Fq "$tag is immutable" "$tmp/rejected.err"
+[[ ! -e "$files/$archive" ]]
+echo "ok  locked releases cannot schedule replacements or accept uploads"
+
+reset_remote
 first_hash="$(awk '{print $1}' "$local_dir/$archive.sha256")"
 export FAIL_UPLOAD="$archive.sha256"
 must_fail publish

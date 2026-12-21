@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / ".github/scripts"))
 import release_health as health
 import release_health_issue as issue
 from node_policy import Policy
+from node_release_inventory import BEFORE_LOCK, HISTORY, REPOSITORY, check_history, release_tags
 
 REPO = "example/builds"
 NOW = datetime(2026, 12, 19, 7, tzinfo=timezone.utc)
@@ -32,7 +33,7 @@ def run(number, age, result="success", event="schedule", target="all"):
 
 
 def release(tag=TAG):
-    return {"tag_name": tag, "draft": False, "prerelease": False, "published_at": "2026-12-19T06:12:47Z",
+    return {"id": 100, "tag_name": tag, "draft": False, "prerelease": False, "published_at": "2026-12-19T06:12:47Z",
             "assets": [{"name": f"{tag}-linux-{arch}.tar.xz{suffix}", "state": "uploaded",
                         "size": 500, "digest": "sha256:" + "a" * 64}
                        for arch in ("x64", "arm64")
@@ -164,6 +165,93 @@ class HealthTests(unittest.TestCase):
         self.check("unknown")
 
 
+class InventoryTests(unittest.TestCase):
+    def setUp(self):
+        self.public = {tag: dict(release(tag), id=number, immutable=number not in BEFORE_LOCK)
+                       for tag, (number, _) in HISTORY.items()}
+        self.tags = {tag: sha for tag, (_, sha) in HISTORY.items()}
+
+    def findings(self, repo=REPOSITORY):
+        return list(check_history(repo, self.public.values(), self.tags, NOW))
+
+    def test_inventory_and_pre_lock_exceptions_are_separate(self):
+        originals = {"0.1.0", "0.2.0", "node-v22.24.0", "node-v24.24.0", "node-v26.15.0", TAG}
+        self.assertEqual({tag for tag, (number, _) in HISTORY.items() if number in BEFORE_LOCK}, originals)
+        self.assertFalse(self.findings())
+        for tag in originals:
+            with self.subTest(tag=tag), patch.dict(self.public):
+                del self.public[tag]
+                self.assertEqual([code for code, _ in self.findings()], ["history"])
+                self.assertFalse(self.findings(REPO))
+        with patch.dict(self.public[TAG], id=900):
+            self.assertEqual({code for code, _ in self.findings()}, {"history", "lock"})
+        with patch.dict(self.public[TAG], draft=True):
+            self.assertIn("missing release", self.findings()[0][1])
+        with patch.dict(self.tags, {TAG: "1" * 40}):
+            self.assertIn("recorded commit", self.findings()[0][1])
+        del self.tags[TAG]
+        self.assertEqual(self.findings()[0][0], "history")
+
+    def test_new_node_revisions_and_project_releases_must_lock_even_after_recording(self):
+        for tag in (TAG + "-r2", "node-v26.99.0", "0.99.0"):
+            new = dict(release(tag), immutable=True)
+            with (patch.dict(self.public, {tag: new}), patch.dict(self.tags, {tag: "2" * 40}),
+                  patch.dict(HISTORY, {tag: (new["id"], "2" * 40)})):
+                self.assertFalse(self.findings())
+                new["immutable"] = False
+                new["published_at"] = "2026-12-19T06:58:01Z"
+                self.assertEqual(self.findings()[0][0], "pending")
+                new["published_at"] = "2026-12-19T06:58:00Z"
+                self.assertEqual(self.findings()[0][0], "lock")
+                del new["immutable"]
+                self.assertEqual(self.findings()[0][0], "unknown")
+                new["immutable"] = "true"
+                self.assertEqual(self.findings()[0][0], "unknown")
+
+    def test_unrecorded_node_tags_and_malformed_tag_pages(self):
+        self.tags["node-v26.99.0"] = "e" * 40
+        self.tags["unrelated"] = "d" * 40
+        self.assertEqual(self.findings(), [("history", "node-v26.99.0 has a tag but no public release.")])
+        item = {"name": TAG, "commit": {"sha": "b" * 40}}
+        for bad in ([], [{}], [[item], [item]], [[dict(item, commit={"sha": "short"})]]):
+            with self.assertRaises(ValueError):
+                release_tags(bad)
+
+    def test_history_survives_a_new_patch_and_an_unreadable_api_cannot_clear_an_issue(self):
+        source = {"version": "v26.99.0", "files": ["src"], "date": "2026-12-17"}
+        tag = "node-" + source["version"]
+        self.public[tag] = dict(release(tag), immutable=True)
+        self.tags[tag] = "e" * 40
+        tags = [[{"name": t, "commit": {"sha": sha}}] for t, sha in self.tags.items()]
+        output = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outputs"
+        self.enterContext(patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=""))
+        self.enterContext(patch.object(health, "build_checks", return_value=[]))
+        self.enterContext(patch.object(health, "index", return_value=[source]))
+        self.enterContext(patch.object(health, "policy", return_value=Policy({
+            "tracked_majors": [26], "verify_only_majors": [22, 24], "regression_version": "v26.13.1"})))
+
+        def check(expected, response=tags):
+            output.write_text("")
+            pages = [[item] for item in self.public.values()]
+            with (patch.object(health, "get", side_effect=[pages, response]),
+                  redirect_stdout(io.StringIO()) as log):
+                self.assertEqual(health.report(REPOSITORY, NOW), int(expected != "healthy"))
+            self.assertEqual(output.read_text(), f"health={expected}\n")
+            return log.getvalue()
+
+        check("healthy")
+        check("unknown", TimeoutError())
+        check("unknown", [{}])
+        with patch.dict(self.public[TAG], assets=self.public[TAG]["assets"][:-1]):
+            self.assertIn(TAG + " failed the asset check", check("alert-assets"))
+        self.public[tag]["immutable"] = False
+        check("alert-lock")
+        del self.public[TAG]
+        self.assertIn(TAG + " missing release", check("alert-history-lock"))
+        self.public[tag]["immutable"] = True
+        self.assertIn(TAG + " missing release", check("alert-history", TimeoutError()))
+
+
 class IssueTests(unittest.TestCase):
     def setUp(self):
         self.items = []
@@ -183,6 +271,7 @@ class IssueTests(unittest.TestCase):
         self.items.append(dict(payload, number=12, state="open", user={"login": "github-actions[bot]"}))
         self.write.reset_mock()
         issue.sync(REPO, "alert-lag", 3)
+        issue.sync(REPO, "alert-history-lock", 3)
         for bad in ("unknown", "pending", "", "alert-bogus"):
             with self.assertRaises(ValueError):
                 issue.sync(REPO, bad, 4)

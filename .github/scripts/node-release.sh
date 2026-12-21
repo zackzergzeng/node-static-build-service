@@ -124,6 +124,7 @@ classify_status() {
       die "release lookup HTTP ${rel_status} for ${looked_up} is an API failure, not a missing release"
       ;;
   esac
+  python3 -B "$script_dir/node_release_inventory.py" "$repo" "$looked_up" "$rel_status" "$rel_body" "$canon_tar"
 }
 
 load_release() {
@@ -222,6 +223,12 @@ asset_present() {
     jq -e --arg n "$1" 'any(.assets[]?; .name == $n)' "$rel_body" >/dev/null
 }
 
+require_mutable() {
+  if [[ "$rel_status" == 200 ]] && jq -e '.immutable == true' "$rel_body" >/dev/null; then
+    die "$tag is immutable. Inspect the missing assets and use a reviewed revision for any replacement."
+  fi
+}
+
 asset_digest() {
   jq -er --arg n "$1" '.assets[] | select(.name == $n and .state == "uploaded") |
     .digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' "$rel_body"
@@ -278,12 +285,14 @@ plan_target() {
     return
   fi
   if ! asset_present "$canon_tar"; then
+    require_mutable
     echo "build: ${version} missing ${canon_tar}" >&2
     echo build
     return
   fi
   inspect_remote
   if [[ "$missing_metadata" == 1 ]]; then
+    require_mutable
     echo "repair: $canon_tar has missing sidecars" >&2
     echo repair
     return
@@ -415,6 +424,7 @@ create_release() {
 upload_asset() {
   local file="$1" hash="$2" name="${1##*/}" remote_digest
   if ! asset_present "$name"; then
+    require_mutable
     if gh_cmd release upload "$tag" "$file" --repo "$repo" >&2; then
       uploaded=1
       echo "uploaded: ${name} to ${tag}" >&2
