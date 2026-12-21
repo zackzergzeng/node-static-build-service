@@ -9,6 +9,7 @@ import sys
 import urllib.request
 
 from node_policy import policy
+from node_release_inventory import HISTORY, REPOSITORY, check_history, listed_releases, release_tags
 
 BUILD = "build-node.yml"
 INDEX = "https://nodejs.org/dist/index.json"
@@ -19,6 +20,8 @@ ALERTS = {
     "schedule": "The daily release check is disabled or overdue",
     "lag": "A tracked Node.js release is overdue",
     "assets": "A public package is incomplete",
+    "history": "A recorded release or tag is missing or has changed",
+    "lock": "A new public release is still mutable",
 }
 READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError)
 
@@ -114,6 +117,12 @@ def asset_error(release, tag):
     return ""
 
 
+def asset_status(release, tag):
+    if error := asset_error(release, tag):
+        return "assets", f"{tag} failed the asset check. {error}."
+    return "", f"{tag} has all 12 x64 and ARM64 assets."
+
+
 def policy_changed(directory=Path(__file__).resolve().parent):
     # A PR may wait days before merging. Date the policy by its arrival on
     # main, using the same checkout as the policy we actually evaluated.
@@ -125,13 +134,25 @@ def policy_changed(directory=Path(__file__).resolve().parent):
 
 def package_checks(repo, now):
     rules = policy()
-    sources = index()
-    releases = {}
-    for page in get(repo, "releases?per_page=100", pages=True):
-        for item in page:
-            if item["draft"] is False and item["prerelease"] is False and item["published_at"]:
-                releases[item["tag_name"]] = item
+    items = listed_releases(get(repo, "releases?per_page=100", pages=True))
+    releases = {item["tag_name"]: item for item in items if
+                item["draft"] is False and item["prerelease"] is False and item["published_at"]}
+    checked = set()
+    if repo.casefold() == REPOSITORY:
+        try:
+            tags = release_tags(get(repo, "tags?per_page=100", pages=True))
+        except READ_ERRORS:
+            tags = None
+        findings = list(check_history(repo, items, tags, now))
+        yield from findings
+        if not findings:
+            yield "", f"Verified {len(HISTORY)} recorded release IDs and tag commits. No outstanding lock checks."
+        # Keep history independent of upstream availability and the current policy.
+        checked = {tag for tag in HISTORY if tag.startswith("node-") and tag in releases}
+        for tag in sorted(checked):
+            yield asset_status(releases[tag], tag)
 
+    sources = index()
     policy_date = None
     for major in rules.tracked:
         # Match select_version in node-common.sh, including its source requirement.
@@ -142,11 +163,8 @@ def package_checks(repo, now):
             continue
         tag = "node-" + rules.target(source["version"])
         if tag in releases:
-            error = asset_error(releases[tag], tag)
-            if error:
-                yield "assets", f"{tag} failed the asset check. {error}."
-            else:
-                yield "", f"{tag} has all 12 x64 and ARM64 assets."
+            if tag not in checked:
+                yield asset_status(releases[tag], tag)
             continue
 
         # Upstream supplies a calendar date, not an exact time. Allow the

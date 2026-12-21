@@ -109,6 +109,31 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
   affect which packages receive a signature. Treat an absent signature,
   missing proof or unexpected signer identity as a verification failure.
 
+## Release inventory and lock checks
+
+For this repository, the [inventory](.github/scripts/node_release_inventory.py)
+pins each recorded release ID and the commit its tag resolves to. After a
+new release, verify both against the original run, then add the pair to
+`HISTORY` in a reviewed PR. Do not extend `BEFORE_LOCK` or `LEGACY_X64`.
+The six releases published before immutability was enabled still require
+identity checks. The three archive provenance exceptions remain limited
+to the original x64 digests.
+
+Release health and the daily audit also check for Node tags without public
+releases. If a release and tag both disappear before registration, a fresh
+API listing alone cannot reveal the loss. Investigate missing or replaced
+releases against the original build records before attempting recovery.
+The planner refuses to rebuild a lost recorded archive under its old name.
+
+After publishing a new Node draft, the finalizer reads that same release
+by ID, waiting up to 60 seconds in total for GitHub to report
+`immutable: true`. An unconfirmed lock fails the job even though the
+release is already public. Check **Settings → General → Releases**,
+then inspect the release by ID. Do not publish it again. The periodic
+checks allow two minutes for propagation. A missing lock field or an
+unavailable tag list leaves recovery unconfirmed. Use a reviewed
+`-rN` revision for corrections to locked Node packages.
+
 ## Main branch policy
 
 The [ruleset](.github/rulesets/protect-main.json) and
