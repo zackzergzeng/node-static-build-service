@@ -10,12 +10,14 @@ CPU and kernel before deployment. The bundled npm and npx are scripts requiring
 
 | Download a runtime | Architecture | Before extracting |
 | --- | --- | --- |
-| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` → `linux-x64`, `aarch64` → `linux-arm64` | Get all six files for **one** target. Run [`verify-all`](#verifying-a-download) from trusted build service source. Stop if any file or proof is missing or verification fails. |
+| [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` → `linux-x64`, `aarch64` → `linux-arm64` | Get all six files for **one** target. Run [`verify-all`](#verifying-a-download) from trusted build service source. Stop if any file or proof is missing or verification fails. |
 
 These are example tags. Check [all releases](https://github.com/zackzergzeng/node-static-build-service/releases)
 for newer builds and security updates. GitHub's **Latest** identifies the build service.
-The verifier ships with the service starting in `0.2.0`. The three original x64 archives
-use pinned digests in place of archive provenance and still require authenticated signatures.
+The verifier ships with the service starting in `0.2.0`. Both v26.15.1 architectures
+have GitHub attestations for the archive and its OpenPGP signature. The
+[three original x64 archives](#verifying-a-download) use pinned archive digests
+and still require authenticated signatures.
 
 For a self-hosted build, one Alpine container checks [nodejs.org](https://nodejs.org/)
 on a schedule and compiles the selected version for its native architecture.
@@ -452,7 +454,7 @@ Run the following from the repository root with Python 3.11+,
 GnuPG 2.4 and a current GitHub CLI with `gh attestation verify`.
 
 ```sh
-version=v24.24.0
+version=v26.15.1
 arch=arm64
 archive="node-${version}-linux-${arch}.tar.xz"
 gh release download "node-${version}" --repo zackzergzeng/node-static-build-service \
@@ -583,6 +585,11 @@ workflow** on `main`. The run summary links to the relevant build and releases.
   index date and the date the last policy change reached `main`. A draft or prerelease does
   not count. A public release with missing or invalid x64 or ARM64 assets
   fails immediately. The daily audit still verifies downloads and signatures.
+- This repository checks recorded release IDs, tag commits and historical
+  Node assets even after a newer patch ships. A missing release or moved tag
+  requires investigation. The check raises an alert if a new stable release
+  is still mutable at least two minutes after publication. An unreadable
+  lock state keeps any open incident active.
 
 By default only the read-only check runs. In [notification settings](https://github.com/settings/notifications),
 choose **System → Actions → Email** and optionally **Only notify for failed
@@ -615,12 +622,12 @@ Download a known Node version:
 
 ```sh
 # Browser or curl:
-# https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0
-# https://github.com/zackzergzeng/node-static-build-service/releases/download/node-v24.24.0/node-v24.24.0-linux-x64.tar.xz
+# https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1
+# https://github.com/zackzergzeng/node-static-build-service/releases/download/node-v26.15.1/node-v26.15.1-linux-x64.tar.xz
 
-gh release download node-v24.24.0 \
+gh release download node-v26.15.1 \
   --repo zackzergzeng/node-static-build-service \
-  --pattern 'node-v24.24.0-linux-x64.tar.xz*'
+  --pattern 'node-v26.15.1-linux-x64.tar.xz*'
 ```
 
 To discover published Node builds, open the repository's Releases page, or
@@ -646,6 +653,10 @@ temporary private key. It verifies the signature and attestation before
 attaching the three signing files. The final job downloads all twelve assets,
 verifies both OpenPGP signatures and both sets of workflow attestations
 against the build commit, then publishes the draft with `--latest=false`.
+In this repository the final job reads the public release by ID, allowing
+up to 60 seconds of waiting for GitHub to confirm the lock. If that check
+fails, inspect the public release and its settings before retrying the
+check. Do not publish again.
 
 If a step fails, rerun failed jobs in the **original run** while its artifacts
 are available. A fresh build can have a different digest. A draft for a different
@@ -661,8 +672,8 @@ of `verify-all`. It never signs, repairs or executes downloads. Lookup
 errors and conflicts exclude only the affected version and architecture.
 Failed checks are listed in the Actions summary and fail the run.
 
-If only the checksum or manifest is missing, the publisher checks the remote
-archive and restores missing metadata without compiling. If signing is
+If a mutable release lacks only the checksum or manifest, the publisher
+checks the remote archive and restores missing metadata without compiling. If signing is
 incomplete and the original tested artifact is unavailable, the repair
 reports that manual signing is required. A different rebuild cannot authorize
 a signature for the remote original.
