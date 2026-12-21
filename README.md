@@ -596,6 +596,11 @@ curl -fsSL https://api.github.com/repos/zackzergzeng/node-static-build-service/r
 ### Signing and recovery
 
 New hosted releases start as drafts pinned to the workflow commit.
+If GitHub confirms creation but the list omits the draft, the publisher
+rechecks after 1, 2, 4, 8, 15 and 30 seconds (60 seconds of waiting in total).
+It creates the draft only once. API errors, duplicate matches and unrelated
+drafts stop the upload immediately.
+
 The compile job records each tested SHA-256 in its summary. The signing job
 checks the uploaded bytes against that digest, signs them and deletes its
 temporary private key. It verifies the signature and attestation before
@@ -607,9 +612,9 @@ If a step fails, rerun failed jobs in the **original run** while its artifacts
 are available. A fresh build can have a different digest. A draft for a different
 commit, a pre-existing tag, extra assets or a changed file stops publication.
 Inspect the draft and preserve the original evidence before any manual cleanup.
-Keep repository-wide immutable releases off until you have exercised the
-draft workflow and decided how to handle legacy metadata repairs. This
-staging rule applies to new hosted releases only.
+With release immutability enabled, publication locks the tag and assets.
+Use a reviewed package revision (e.g. `-r2`) for corrections. Existing
+releases published before the setting changed remain mutable.
 
 Every daily check audits all published packages for the supported majors.
 An independent read-only job checks GitHub digests and runs the equivalent
