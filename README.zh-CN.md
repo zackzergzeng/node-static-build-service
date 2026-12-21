@@ -465,6 +465,39 @@ Actions 摘要分别记录首次排队、等待执行器、构建、验收、上
 [发布工作流](.github/workflows/publish-node.yml)按顺序向同一标签上传两种架构的包，
 为每个验收通过的包独立签名并生成构建证明。私有仓库跳过版本查询、编译与发布。
 
+### 发布告警
+
+[Release health](.github/workflows/release-health.yml) 在 `main` 构建结束后巡检，
+也会独立在每天 UTC 02:37、08:37、14:37、20:37 执行。手动检查时，在
+**Actions → Release health → Run workflow** 选择 `main`。运行摘要提供构建和 Release 链接。
+
+- 发布构建失败或取消时告警。PR 和指定精确版本的验证不计入发布。手动构建成功也不会
+  清除每日构建失败的告警。
+- 构建工作流被禁用，或最近 36 小时内创建的定时任务没有一条完成时告警。重跑沿用
+  原任务的创建时间。
+- 按版本策略跟踪各主版本的最新稳定源码和已批准的 `-rN` 修订。取 Node.js 索引日期和
+  版本策略最近变更日期中较晚的一天，留出之后完整的一个 UTC 日。到期仍无正式发布时
+  告警，草稿和预发布版均不算。已公开的 x64 或 ARM64 附件缺失或异常时立即告警。
+  每日审计仍负责下载验签。
+
+默认只运行只读检查。想接收邮件，请在[个人通知设置](https://github.com/settings/notifications)
+选择 **System → Actions → Email**，可勾选 **Only notify for failed workflows**。
+定时任务通知通常发给工作流创建者，修改定时表达式或重新启用工作流会改变收件人，
+详见 [GitHub 的通知规则](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs)。
+
+如需公开 Issue 告警，先启用 Issues，再到 **Settings → Secrets and variables →
+Actions → Variables** 新建仓库变量 `RELEASE_HEALTH_ISSUES`，值设为 `true`。
+只有独立的 Issue 作业获得 Issues 写权限。同一轮故障只开一条 Issue，全部检查恢复后
+自动关闭。构建中、发布宽限期内或数据不可用时不会关闭。删除变量即可停止更新。
+无需 webhook、个人令牌或发布权限。
+
+如果整个仓库的 Actions 定时任务都停止，巡检也会停止。可在独立主机上用最新代码、
+已登录且支持 `gh api --slurp` 的 GitHub CLI 和 Python 3.11 以上版本执行同一只读检查。
+
+```sh
+GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scripts/release_health.py
+```
+
 ### 如何获取构建
 
 **不要**用仓库的 "Latest" Release 或
