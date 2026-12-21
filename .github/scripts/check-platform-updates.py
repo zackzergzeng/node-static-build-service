@@ -13,7 +13,7 @@ import tarfile
 
 import node_platform as platform
 from platform_security import (ARCHES, DOCKERFILE, LIFECYCLE, LIMIT, fetch, security_fixes,
-                               support_dates, version_key)
+                               support_date, version_key)
 
 
 def image_pin(series):
@@ -65,11 +65,11 @@ def lifecycle(data, requested, today):
     series = requested or latest
     if not all(re.fullmatch(r"3\.[0-9]+", item) for item in (latest, series)):
         raise ValueError("expected a stable Alpine branch")
-    dates = support_dates(data, series)
     expired = []
     for name in ("main", "community"):
-        print(f"Alpine {series} {name} support ends {dates[name]}")
-        if today >= dates[name]:
+        end = support_date(data, series, name)
+        print(f"Alpine {series} {name} support ends {end}")
+        if today >= end:
             expired.append(name)
     if expired:
         print(f"Support ended for {', '.join(expired)}. Review the current stable branch {latest}.")

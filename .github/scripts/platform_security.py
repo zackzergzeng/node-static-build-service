@@ -1,5 +1,6 @@
 """Read-only Alpine lifecycle and musl security checks for the builder and shipped runtimes."""
 from datetime import date
+from http.client import HTTPException
 import json
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ DOCKERFILE = Path(__file__).resolve().parents[2] / "Dockerfile"
 ARCHES = ("x86_64", "aarch64")
 LIMIT = 16 * 1024 * 1024
 LIFECYCLE = "https://alpinelinux.org/releases.json"
-READ_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError)
+READ_ERRORS = (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError, AttributeError)
 
 
 def fetch(url):
@@ -46,16 +47,19 @@ def security_fixes(series, data):
             for version in sorted(entries[0], key=version_key)}
 
 
-def support_dates(data, series):
+def support_date(data, series, name):
     branches = [r for r in data["release_branches"] if r["rel_branch"] == "v" + series]
     if len(branches) != 1:
         raise ValueError("unknown or ambiguous Alpine branch")
     branch = branches[0]
-    repos = [repo for repo in branch["repos"] if repo["name"] in ("main", "community")]
-    dates = {repo["name"]: date.fromisoformat(repo.get("eol_date") or branch["eol_date"]) for repo in repos}
-    if len(repos) != 2 or set(dates) != {"main", "community"}:
-        raise ValueError("missing Alpine repository support dates")
-    return dates
+    repos = [repo for repo in branch["repos"] if repo["name"] == name]
+    if len(repos) != 1:
+        raise ValueError("missing or ambiguous Alpine repository")
+    # Only main can fall back to the branch EOL. Community typically expires earlier.
+    end = repos[0].get("eol_date") or (branch["eol_date"] if name == "main" else None)
+    if not end:
+        raise ValueError("missing Alpine repository support date")
+    return date.fromisoformat(end)
 
 
 def platforms(repo):
@@ -89,13 +93,13 @@ def platform_checks(repo, now):
     for series, targets in groups.items():
         # The builder needs both repositories. Shipped static musl comes from main.
         if lifecycle is not None:
-            try:
-                dates = support_dates(lifecycle, series)
-                for name in (("main", "community") if series == builder else ("main",)):
-                    if now.date() >= dates[name]:
-                        yield "alpine", f"Alpine {series} {name} support ended {dates[name]}. Review the build platform."
-            except READ_ERRORS:
-                yield "unknown", f"Alpine {series} support dates could not be verified."
+            for name in (("main", "community") if series == builder else ("main",)):
+                try:
+                    end = support_date(lifecycle, series, name)
+                    if now.date() >= end:
+                        yield "alpine", f"Alpine {series} {name} support ended {end}. Review the build platform."
+                except READ_ERRORS:
+                    yield "unknown", f"Alpine {series} {name} support date could not be verified."
 
         url = f"https://secdb.alpinelinux.org/v{series}/main.json"
         try:

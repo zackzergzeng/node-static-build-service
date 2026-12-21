@@ -154,6 +154,14 @@ class PlatformAlertTests(unittest.TestCase):
         self.assertNotIn("CVE-2026-11111", old[1])
         self.assertIn("(builder)", self.findings("another/repository")[0][1])
 
+    def test_missing_community_date_does_not_extend_support_or_hide_expired_main(self):
+        old, builder = self.lifecycle["release_branches"]
+        old["repos"].pop()  # Historical static musl only depends on main.
+        self.assertEqual(self.findings(), [])
+        del builder["repos"][1]["eol_date"]
+        builder["eol_date"] = "2026-12-21"
+        self.assertEqual([code for code, _ in self.findings()], ["alpine", "unknown"])
+
     def test_supersession_requires_a_recorded_revision_of_the_exact_source(self):
         self.fixes["3.22"]["1.2.5-r14"] = ["CVE-2026-77777"]
         self.assertEqual(self.findings()[0][0], "musl")
