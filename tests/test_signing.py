@@ -19,6 +19,7 @@ signing = importlib.util.module_from_spec(spec)
 with patch.object(sys, "path", [str(script.parent), *sys.path]):
     spec.loader.exec_module(signing)
     from node_policy import Policy
+    from node_release_inventory import BEFORE_LOCK, HISTORY
 
 REPO = "example/node-static-build-service"
 VERSION = "v24.24.0"
@@ -347,19 +348,78 @@ class SigningTests(unittest.TestCase):
         with patch.object(signing, "audit_package"), self.assertRaisesRegex(ValueError, "tag already exists"):
             signing.finalize(REPO, VERSION, commit)
 
+    def test_publish_once_then_only_read_the_same_release_until_immutable(self):
+        repo, tag, commit = signing.REPOSITORY, "node-v26.99.0", "a" * 40
+        draft = {"id": 42, "tag_name": tag, "target_commitish": commit, "draft": True, "prerelease": False,
+                 "name": "test", "body": f"<!-- node-static-build-service {tag} {commit} -->",
+                 "assets": [{"id": i, "name": str(i), "state": "uploaded", "size": 1,
+                             "digest": self.hash} for i in range(12)]}
+        public = dict(draft, draft=False, immutable=False)
+        locked = dict(public, immutable=True)
+        signing.gh.side_effect = map(json.dumps, ([[draft]], [[draft]], [], public, public, locked,
+                                                  [[locked]], locked))
+        with (patch.object(signing, "audit_package") as audit, patch.object(signing.time, "sleep") as sleep,
+              contextlib.redirect_stdout(io.StringIO())):
+            signing.finalize(repo, "v26.99.0", commit)
+            signing.finalize(repo, "v26.99.0", commit)
+        self.assertEqual([call.args[-1] for call in audit.call_args_list], ["x64", "arm64"])
+        calls = [call.args for call in signing.gh.call_args_list]
+        self.assertEqual([call for call in calls if "--method" in call], [
+            ("api", "--method", "PATCH", f"repos/{repo}/releases/42", "-F", "draft=false", "-f", "make_latest=false")])
+        self.assertEqual([calls[4], calls[5], calls[7]], [("api", f"repos/{repo}/releases/42")] * 3)
+        sleep.assert_called_once_with(1)
+
+    def test_lock_deadline_and_unreadable_or_changed_release_fail_without_writes(self):
+        repo = signing.REPOSITORY
+        public = {"id": 42, "tag_name": "node-v26.99.0", "draft": False, "prerelease": False}
+        for state, error in (({}, "unknown"), ({"immutable": False}, "still mutable")):
+            with (patch.object(signing, "gh", return_value=json.dumps(public | state)) as read,
+                  patch.object(signing.time, "sleep") as sleep, self.assertRaisesRegex(ValueError, error)):
+                signing.confirm_lock(repo, public)
+            self.assertEqual([c.args for c in read.call_args_list], [("api", f"repos/{repo}/releases/42")] * 7)
+            self.assertEqual(sum(c.args[0] for c in sleep.call_args_list), 60)
+        for response, error in ((json.dumps(dict(public, id=43, immutable=True)), "identity changed"),
+                                (subprocess.CalledProcessError(1, "gh"), "unknown")):
+            with (patch.object(signing, "gh", side_effect=[response]) as read,
+                  self.assertRaisesRegex(ValueError, error)):
+                signing.confirm_lock(repo, public)
+            read.assert_called_once_with("api", f"repos/{repo}/releases/42")
+
+    def test_cannot_recreate_a_recorded_release_or_sign_missing_locked_assets(self):
+        tag = "node-v26.15.1"
+        signing.gh.side_effect = ["[[]]", json.dumps([[{"id": 42, "tag_name": tag, "draft": False,
+                                                        "prerelease": False, "immutable": True}]])]
+        for error in ("missing release", "release ID"):
+            with self.assertRaisesRegex(ValueError, error):
+                signing.lookup(signing.REPOSITORY, tag, "a" * 40)
+        signing.confirm_lock(signing.REPOSITORY, {"tag_name": tag, "draft": False, "prerelease": False,
+                                                 "id": HISTORY[tag][0], "immutable": False})
+        self.assertEqual(signing.gh.call_count, 2)
+        snapshot = json.loads(self.github("api", f"repos/{REPO}/releases/tags/node-{VERSION}"))
+        signing.gh.side_effect = [json.dumps(dict(snapshot, immutable=True))]
+        with patch.object(signing, "sign") as sign, self.assertRaisesRegex(ValueError, "immutable"):
+            self.release.prepare()
+        sign.assert_not_called()
+
     def test_audit_reports_failure_after_checking_later_pages_and_architectures(self):
-        pages = [[{"draft": False, "tag_name": tag}] for tag in ("0.1.0", "node-v22.24.0", "node-v26.15.0")]
-        with (patch.object(signing, "gh", return_value=json.dumps(pages)),
+        originals = {tag: item for tag, item in HISTORY.items() if item[0] in BEFORE_LOCK}
+        self.enterContext(patch.dict(HISTORY, originals, clear=True))
+        pages = [[{"draft": False, "prerelease": False, "tag_name": tag, "id": number, "immutable": False}]
+                 for tag, (number, _) in HISTORY.items() if tag != "node-v26.15.1"]
+        tags = [[{"name": tag, "commit": {"sha": sha}} for tag, (_, sha) in HISTORY.items()]]
+        with (patch.object(signing, "gh", side_effect=[json.dumps(pages), json.dumps(tags)]),
               patch.dict(os.environ, GITHUB_STEP_SUMMARY="summary"),
-              patch.object(signing, "audit_package", side_effect=[ValueError("bad"), None, None, None]) as check,
+              patch.object(signing, "audit_package", side_effect=[ValueError("bad")] + [None] * 5) as check,
               contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
               self.assertRaisesRegex(ValueError, "incomplete releases")):
             signing.audit(signing.REPOSITORY)
-        self.assertEqual([c.args[-1] for c in check.call_args_list], ["x64", "arm64", "x64", "arm64"])
+        self.assertEqual([c.args[-1] for c in check.call_args_list], ["x64", "arm64"] * 3)
         summary = Path("summary").read_text()
-        self.assertIn("Verified 3 packages. Failed 2.", summary)
+        self.assertIn("Verified 5 packages. Failed 2.", summary)
         self.assertIn("node-v22.24.0 x64", summary)
-        self.assertIn("node-v24.24.0 missing release", summary)
+        self.assertIn("node-v26.15.1 missing release", summary)
+        self.assertEqual(len(signing.LEGACY_X64), 3)
+        self.assertNotIn("node-v26.15.1-linux-x64.tar.xz", signing.LEGACY_X64)
 
 
 if __name__ == "__main__":
