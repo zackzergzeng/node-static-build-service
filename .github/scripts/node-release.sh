@@ -395,7 +395,16 @@ create_release() {
     die "failed to create ${tag}"
   fi
   if [[ -n "$staging_commit" ]]; then
+    # GitHub can acknowledge creation before the draft appears in the list.
+    # Retry only a clean miss. A failed or ambiguous lookup must still abort.
+    local delay
     load_release "$tag"
+    for delay in 1 2 4 8 15 30; do
+      [[ "$rel_status" == 404 ]] || break
+      echo "draft for $tag not visible yet; retrying lookup in ${delay}s" >&2
+      sleep "$delay"
+      load_release "$tag"
+    done
     if [[ "$rel_status" != 200 ]] || ! jq -e '.draft == true' "$rel_body" >/dev/null; then
       die "failed to confirm the workflow draft for $tag"
     fi
