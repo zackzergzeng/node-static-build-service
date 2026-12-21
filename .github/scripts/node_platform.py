@@ -35,7 +35,10 @@ def validate_pins(alpine, musl, *, hosted=True):
 
 
 def dockerfile_pins(path):
-    text = path.read_text()
+    return pins_from_text(path.read_text(), path)
+
+
+def pins_from_text(text, path="Dockerfile"):
     versions = []
     for name in ("ALPINE_VERSION", "MUSL_VERSION"):
         values = re.findall(rf"^ARG {name}=([^\s]+)$", text, re.M)

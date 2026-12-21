@@ -26,7 +26,7 @@ jobs:
           python3 -B .github/scripts/node_policy.py transition "$RUNNER_TEMP/previous-policy.json"
           inventory=.github/scripts/release-inventory.json
           # The migration PR introduces this file. Later PRs must retain every record.
-          if git cat-file -e "$BASE:$inventory"; then
+          if git cat-file -e "$BASE:$inventory" 2>/dev/null; then
             git show "$BASE:$inventory" > "$RUNNER_TEMP/previous-inventory.json"
             python3 -B .github/scripts/node_release_inventory.py transition "$RUNNER_TEMP/previous-inventory.json"
           fi
@@ -69,6 +69,7 @@ jobs:
           python3 -B tests/test_native_gate.py
           python3 -B tests/test_timings.py
           python3 -B tests/test_release_health.py
+          python3 -B tests/test_release_inventory_update.py
           python3 -B tests/test_signing.py
 
   image:

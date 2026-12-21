@@ -228,6 +228,11 @@ class SigningTests(unittest.TestCase):
         signing.policy.return_value = Policy({"tracked_majors": [28], "verify_only_majors": [24],
                                               "regression_version": "v28.0.0"})
         signing.audit_package(REPO, good, "x64")
+        # Inventory registration must bind both proofs to the peeled public tag.
+        signing.gh.reset_mock()
+        signing.audit_package(REPO, good, "x64", commit="a" * 40)
+        proofs = [c.args for c in signing.gh.call_args_list if c.args[:2] == ("attestation", "verify")]
+        self.assertEqual([args[args.index("--source-digest") + 1] for args in proofs], ["a" * 40] * 2)
         with patch.object(sys, "argv", ["sign-node.py", "verify-all", str(self.release.archive)]), \
                 patch.object(signing, "REPOSITORY", REPO):
             signing.main()

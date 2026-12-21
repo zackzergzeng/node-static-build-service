@@ -9,7 +9,8 @@ import sys
 import urllib.request
 
 from node_policy import policy
-from node_release_inventory import HISTORY, REPOSITORY, check_history, listed_releases, release_tags
+from node_release_inventory import (HISTORY, NODE_TAG, REPOSITORY, SERVICE_TAG,
+                                    check_history, listed_releases, release_tags)
 from platform_security import platform_checks
 
 BUILD = "build-node.yml"
@@ -150,10 +151,16 @@ def package_checks(repo, now):
         yield from findings
         if not findings:
             yield "", f"Verified {len(HISTORY)} recorded release IDs and tag commits. No outstanding lock checks."
-        # Keep history independent of upstream availability and the current policy.
-        checked = {tag for tag in HISTORY if tag.startswith("node-") and tag in releases}
+        # Check every stable Node release, including the gap before its inventory PR merges.
+        checked = {tag for tag in releases if NODE_TAG.fullmatch(tag)}
         for tag in sorted(checked):
             yield asset_status(releases[tag], tag)
+        for tag in sorted(releases.keys() - HISTORY.keys()):
+            if (tag in checked or SERVICE_TAG.fullmatch(tag)) and releases[tag].get("immutable") is True:
+                if tags is not None and tag not in tags:
+                    yield "unknown", f"Cannot confirm the tag for {tag} before registration."
+                elif tags is not None:
+                    yield "inventory", f"{tag} is locked and awaiting registration. See the inventory job."
 
     sources = index()
     policy_date = None
@@ -217,6 +224,8 @@ def report(repo, now):
     if path := os.getenv("GITHUB_OUTPUT"):
         with Path(path).open("a") as output:
             print(f"health={result}", file=output)
+            if "inventory" in statuses:
+                print("inventory=true", file=output)
     return 0 if result in ("healthy", "pending") else 1
 
 

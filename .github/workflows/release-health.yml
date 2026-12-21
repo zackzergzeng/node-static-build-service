@@ -33,6 +33,7 @@ jobs:
       contents: read
     outputs:
       health: ${{ steps.report.outputs.health }}
+      inventory: ${{ steps.report.outputs.inventory }}
     steps:
       # For workflow_run, github.sha is the default branch commit. Never
       # check out the triggering head or consume its artifacts or caches.
@@ -50,11 +51,12 @@ jobs:
 
   issue:
     name: Update the optional release health issue
-    needs: check
+    needs: [check, inventory]
     if: >-
       !cancelled() && vars.RELEASE_HEALTH_ISSUES == 'true' &&
       github.ref == 'refs/heads/main' &&
-      ((needs.check.result == 'success' && needs.check.outputs.health == 'healthy') ||
+      ((needs.check.result == 'success' && needs.check.outputs.health == 'healthy' &&
+        (needs.check.outputs.inventory != 'true' || needs.inventory.result == 'success')) ||
        (needs.check.result == 'failure' && startsWith(needs.check.outputs.health, 'alert-')))
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -72,3 +74,62 @@ jobs:
           RELEASE_HEALTH_ISSUES: ${{ vars.RELEASE_HEALTH_ISSUES }}
           RELEASE_HEALTH: ${{ needs.check.outputs.health }}
         run: python3 -B .github/scripts/release_health_issue.py
+
+  inventory:
+    name: Verify new releases and prepare an inventory patch
+    needs: check
+    # A new revision can fix an existing platform alert. Verify it independently.
+    if: >-
+      !cancelled() && github.repository == 'zackzergzeng/node-static-build-service' &&
+      github.ref == 'refs/heads/main' && needs.check.outputs.inventory == 'true' &&
+      (needs.check.result == 'success' || startsWith(needs.check.outputs.health, 'alert-'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      proposal: ${{ steps.prepare.outputs.proposal }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release locks, tag history and dual-architecture provenance
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/sign-node.py inventory "$RUNNER_TEMP/verified-inventory"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.prepare.outputs.proposal != ''
+        with:
+          name: release-inventory
+          path: ${{ runner.temp }}/verified-inventory/
+          if-no-files-found: error
+          retention-days: 7
+
+  proposal:
+    name: Propose the verified inventory update
+    needs: inventory
+    if: >-
+      !cancelled() && needs.inventory.result == 'success' && needs.inventory.outputs.proposal != '' &&
+      github.repository == 'zackzergzeng/node-static-build-service' && github.ref == 'refs/heads/main' &&
+      vars.RELEASE_INVENTORY_PRS == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # No artifacts, archives or triggering workflow code enter this job.
+      - name: Recheck the verified metadata and open a review against main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INVENTORY_PROPOSAL: ${{ needs.inventory.outputs.proposal }}
+        run: python3 -B .github/scripts/release_inventory_pr.py

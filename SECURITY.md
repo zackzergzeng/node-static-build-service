@@ -111,13 +111,24 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
 
 ## Release inventory and lock checks
 
-For this repository, the [inventory](.github/scripts/node_release_inventory.py)
-pins each recorded release ID and the commit its tag resolves to. After a
-new release, verify both against the original run, then add the pair to
-`HISTORY` in a reviewed PR. Do not extend `BEFORE_LOCK` or `LEGACY_X64`.
+For this repository, the [inventory](.github/scripts/release-inventory.json)
+pins each recorded release ID and the commit its tag resolves to. Node
+entries also record the Alpine branch and exact musl package revision.
+[Release health](README.md#registering-new-releases) prepares an append-only
+patch after checking the lock, main history and Node attestations. The pins
+come from the Dockerfile at the authenticated commit. Hosted platform overrides
+can only produce test artifacts. Review additions against the original run
+before merging. Do not extend `BEFORE_LOCK` or `LEGACY_X64`.
 The six releases published before immutability was enabled still require
 identity checks. The three archive provenance exceptions remain limited
 to the original x64 digests.
+
+The optional inventory PR job receives only a digest from the read-only
+verifier. It checks out the trusted default branch commit, re-reads the
+release and tag metadata, and reconstructs the proposed JSON. It never
+downloads build artifacts or runs release contents. It can create a new
+branch and request review. Enabling Actions PR creation is a repository-wide
+setting. Keep it disabled if the downloadable patch is sufficient.
 
 Release health and the daily audit also check for Node tags without public
 releases. If a release and tag both disappear before registration, a fresh

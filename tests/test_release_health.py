@@ -253,26 +253,27 @@ class InventoryTests(unittest.TestCase):
         self.enterContext(patch.object(health, "policy", return_value=Policy({
             "tracked_majors": [26], "verify_only_majors": [22, 24], "regression_version": "v26.13.1"})))
 
-        def check(expected, response=tags):
+        def check(expected, response=tags, *, inventory=True):
             output.write_text("")
             pages = [[item] for item in self.public.values()]
             with (patch.object(health, "get", side_effect=[pages, response]),
                   redirect_stdout(io.StringIO()) as log):
                 self.assertEqual(health.report(REPOSITORY, NOW), int(expected != "healthy"))
-            self.assertEqual(output.read_text(), f"health={expected}\n")
+            self.assertEqual(output.read_text(), f"health={expected}\n" + ("inventory=true\n" if inventory else ""))
             return log.getvalue()
 
         check("healthy")
-        check("unknown", TimeoutError())
-        check("unknown", [{}])
+        check("unknown", TimeoutError(), inventory=False)
+        check("unknown", [{}], inventory=False)
+        check("unknown", tags[:-1], inventory=False)
         with patch.dict(self.public[TAG], assets=self.public[TAG]["assets"][:-1]):
             self.assertIn(TAG + " failed the asset check", check("alert-assets"))
         self.public[tag]["immutable"] = False
-        check("alert-lock")
+        check("alert-lock", inventory=False)
         del self.public[TAG]
-        self.assertIn(TAG + " missing release", check("alert-history-lock"))
+        self.assertIn(TAG + " missing release", check("alert-history-lock", inventory=False))
         self.public[tag]["immutable"] = True
-        self.assertIn(TAG + " missing release", check("alert-history", TimeoutError()))
+        self.assertIn(TAG + " missing release", check("alert-history", TimeoutError(), inventory=False))
 
 
 class IssueTests(unittest.TestCase):
@@ -353,7 +354,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("workflow_run.head_repository.full_name == github.repository", check["if"])
         self.assertIn("workflow_run.path == '.github/workflows/build-node.yml'", check["if"])
         self.assertNotIn("pull_request", check["if"])
-        self.assertEqual(writer["needs"], "check")
+        self.assertEqual(writer["needs"], ["check", "inventory"])
+        self.assertIn("needs.inventory.result == 'success'", writer["if"])
         self.assertIn("vars.RELEASE_HEALTH_ISSUES == 'true'", writer["if"])
         self.assertIn("needs.check.outputs.health == 'healthy'", writer["if"])
         self.assertEqual(writer["permissions"], {"contents": "read", "issues": "write"})
