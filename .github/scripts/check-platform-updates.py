@@ -6,26 +6,14 @@ import gzip
 import hashlib
 import io
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tarfile
-import urllib.request
 
 import node_platform as platform
-
-DOCKERFILE = Path(__file__).resolve().parents[2] / "Dockerfile"
-ARCHES = ("x86_64", "aarch64")
-LIMIT = 16 * 1024 * 1024
-
-
-def fetch(url):
-    with urllib.request.urlopen(url, timeout=30) as response:
-        data = response.read(LIMIT + 1)
-    if len(data) > LIMIT:
-        raise ValueError("upstream response too large")
-    return data
+from platform_security import (ARCHES, DOCKERFILE, LIFECYCLE, LIMIT, fetch, security_fixes,
+                               support_date, version_key)
 
 
 def image_pin(series):
@@ -71,42 +59,17 @@ def apk_versions(data, arch):
     return versions
 
 
-def version_key(value):
-    # Handle stable musl releases and the historical _pre fixes in SecDB.
-    match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:_pre([0-9]+))?-r([0-9]+)", value)
-    if not match:
-        raise ValueError("unrecognized musl fix version in SecDB, review manually")
-    major, minor, patch, pre, revision = match.groups()
-    return int(major), int(minor), int(patch), pre is None, int(pre or 0), int(revision)
-
-
-def security_fixes(series, data):
-    if (data["distroversion"] != f"v{series}" or data["reponame"] != "main"
-            or not set(ARCHES) <= set(data["archs"])):
-        raise ValueError("unexpected Alpine security database")
-    entries = [p["pkg"]["secfixes"] for p in data["packages"] if p["pkg"]["name"] == "musl"]
-    if len(entries) != 1 or not entries[0]:
-        raise ValueError("missing or ambiguous musl fixes in SecDB")
-    return {version: sorted({cve for note in entries[0][version] for cve in re.findall(r"CVE-[0-9]{4}-[0-9]+", note)})
-            for version in sorted(entries[0], key=version_key)}
-
-
 def lifecycle(data, requested, today):
     """Alpine's community support window is shorter than the main branch's."""
     latest = data["latest_stable"].removeprefix("v")
     series = requested or latest
     if not all(re.fullmatch(r"3\.[0-9]+", item) for item in (latest, series)):
         raise ValueError("expected a stable Alpine branch")
-    branches = [r for r in data["release_branches"] if r["rel_branch"] == "v" + series]
-    if len(branches) != 1:
-        raise ValueError("unknown or ambiguous Alpine branch")
-    branch = branches[0]
-    dates = {repo["name"]: date.fromisoformat(repo.get("eol_date") or branch["eol_date"])
-             for repo in branch["repos"] if repo["name"] in ("main", "community")}
     expired = []
     for name in ("main", "community"):
-        print(f"Alpine {series} {name} support ends {dates[name]}")
-        if today >= dates[name]:
+        end = support_date(data, series, name)
+        print(f"Alpine {series} {name} support ends {end}")
+        if today >= end:
             expired.append(name)
     if expired:
         print(f"Support ended for {', '.join(expired)}. Review the current stable branch {latest}.")
@@ -154,7 +117,7 @@ def main():
     current = platform.dockerfile_pins(DOCKERFILE)
     branch = ".".join(current[0].partition("@")[0].split(".")[:2])
     requested = None if args.latest else args.alpine or branch
-    data = json.loads(fetch("https://alpinelinux.org/releases.json"))
+    data = json.loads(fetch(LIFECYCLE))
     series, expired = lifecycle(data, requested, datetime.now(timezone.utc).date())
     changed = review(current, series)
     if changed:

@@ -483,6 +483,11 @@ Actions 摘要分别记录首次排队、等待执行器、构建、验收、上
 - 新补丁发布后，本仓库仍会核对已登记的 Release ID、标签指向的提交和历史 Node 附件。
   若版本消失或标签指向改变，请先排查原因。巡检时发现新版本已正式公开至少两分钟却
   仍未锁定，就会告警。无法读到锁定状态时，已有告警会保持打开。
+- Alpine 仓库停止支持或缺少 musl 安全修复时告警。构建环境检查 `main` 和
+  `community`。已发布的静态包按清单中记录的 Alpine 分支检查 `main` 的 musl
+  修复记录。只有同一 Node 源码版本经审核登记的更高 `-rN` 修订才能替代原包的
+  平台检查。所有修订都继续检查文件完整性。常规镜像和软件包更新只进每日摘要。
+  上游数据不可用时不会关闭已有告警。
 
 默认只运行只读检查。想接收邮件，请在[个人通知设置](https://github.com/settings/notifications)
 选择 **System → Actions → Email**，可勾选 **Only notify for failed workflows**。
@@ -501,6 +506,23 @@ Actions → Variables** 新建仓库变量 `RELEASE_HEALTH_ISSUES`，值设为 `
 ```sh
 GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scripts/release_health.py
 ```
+
+### 登记新发布
+
+本仓库的 Release health 发现已锁定的新发布时，会自动生成[历史清单](.github/scripts/release-inventory.json)
+的更新。巡检核对 Release ID，确认标签指向 `main` 历史中的提交。对于 Node 包，还会核对
+12 个附件、两个架构的 GPG 签名，并确认签名证明和归档构建证明均来自该提交。
+
+默认在运行结束后 7 天内下载 **release-inventory** 产物，对照原始发布记录审核
+`inventory.patch`，在基于最新 `main` 的分支执行 `git apply /path/to/inventory.patch`，
+然后提交 PR。CI 会拒绝删除或修改已有记录。
+
+如需自动开 PR，在 **Settings → Actions → General → Workflow permissions** 勾选
+**Allow GitHub Actions to create and approve pull requests** 并保存。然后在
+**Settings → Secrets and variables → Actions → Variables** 新建仓库变量
+`RELEASE_INVENTORY_PRS`，值设为 `true`。只有独立的提议作业获取仓库内容和 PR 写权限。
+它会创建审核分支并提出 PR，不会批准或合并。请先核对差异，若 GitHub 提示批准运行 CI，
+再批准运行。自动开 PR 失败时，可使用摘要里的比较链接或下载补丁。删除变量后恢复为只生成产物。
 
 ### 如何获取构建
 

@@ -16,9 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   detect missing or replaced releases, moved tags and missing historical
   assets. After publication the finalizer reads back the same release by
   ID to confirm GitHub has locked it.
+- Release health reports expired Alpine support and missing musl security
+  fixes for the builder and recorded Node packages. It prepares an append-only
+  inventory update for newly locked releases, with optional PR creation.
 
 ### Changed
 
+- CI verifies the ShellCheck 0.12.0 archive by SHA-256 and runs Hadolint
+  2.15.1 from a digest-pinned image.
 - The English and Chinese download examples now use
   [Node.js v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1).
   Both Linux architectures have archive and signature attestations.

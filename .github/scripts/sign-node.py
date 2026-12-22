@@ -208,7 +208,7 @@ class Release:
         print(f"Verified signed release {self.tag} ({self.expected})")
 
 
-def audit_package(repo, release, arch):
+def audit_package(repo, release, arch, *, commit=None):
     tag = release["tag_name"]
     name = f"{tag}-linux-{arch}.tar.xz"
     asset = next((a for a in release["assets"] if a["name"] == name), None)
@@ -224,7 +224,7 @@ def audit_package(repo, release, arch):
         for path in files:
             package.check(Path(directory) / path, assets)
         verify_download(repo, Path(directory) / name, provenance=True,
-                        commit=release["target_commitish"] if release["draft"] else None)
+                        commit=release["target_commitish"] if release["draft"] else commit)
 
 
 def confirm_lock(repo, release):
@@ -339,6 +339,10 @@ def main():
     if sys.argv[1:] == ["audit"]:
         audit(os.environ["GITHUB_REPOSITORY"])
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "inventory":
+        from release_inventory_update import prepare
+        prepare(os.environ["GITHUB_REPOSITORY"], Path(sys.argv[2]), audit_package)
+        return
     if len(sys.argv) == 3 and sys.argv[1] in ("verify", "verify-all"):
         archive = Path(sys.argv[2]).absolute()
         match = re.fullmatch(r"node-(v[^-]+(?:-r[0-9]+)?)-linux-(?:x64|arm64)\.tar\.xz", archive.name)
@@ -346,7 +350,7 @@ def main():
                 "expected the original archive name")
         verify_download(REPOSITORY, archive, provenance=sys.argv[1] == "verify-all")
         return
-    require(sys.argv[1:] in (["prepare"], ["publish"]), "expected prepare, publish, audit, verify or verify-all ARCHIVE")
+    require(sys.argv[1:] in (["prepare"], ["publish"]), "expected prepare, publish, audit, inventory DIR or verify[-all] ARCHIVE")
     release = Release(os.environ["GITHUB_REPOSITORY"], os.environ["NODE_VERSION"],
                       os.environ["ARCHIVE_SHA256"], os.environ.get("NODE_ARCH", "x64"))
     if sys.argv[1:] == ["prepare"]:

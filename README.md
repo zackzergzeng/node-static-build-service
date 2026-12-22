@@ -590,6 +590,13 @@ workflow** on `main`. The run summary links to the relevant build and releases.
   requires investigation. The check raises an alert if a new stable release
   is still mutable at least two minutes after publication. An unreadable
   lock state keeps any open incident active.
+- An expired Alpine repository or a missing musl security fix raises an
+  alert. The builder needs both `main` and `community`. For shipped static
+  runtimes the check uses `main` and the musl fixes for the recorded Alpine
+  branch. It checks each Node source version until a reviewed `-rN` revision
+  of that same version supersedes it. All revisions retain integrity checks.
+  Routine image and package updates stay in the daily summary. An unavailable
+  vendor feed leaves recovery unconfirmed.
 
 By default only the read-only check runs. In [notification settings](https://github.com/settings/notifications),
 choose **System → Actions → Email** and optionally **Only notify for failed
@@ -611,6 +618,28 @@ GitHub CLI (`gh api --slurp`) and Python 3.11 or later.
 ```sh
 GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scripts/release_health.py
 ```
+
+### Registering new releases
+
+In this repository, Release health prepares an update to the
+[release inventory](.github/scripts/release-inventory.json) when it finds
+new locked releases. It checks the release IDs and tag commits against
+`main`. For Node packages it also verifies all twelve files and both
+architectures' signature and archive attestations at that commit.
+
+By default, download the **release-inventory** artifact from the run within
+seven days. Review `inventory.patch` against the original build and apply it
+with `git apply /path/to/inventory.patch` on a branch from the latest `main`.
+Submit the change through a PR. CI rejects changes to existing records.
+
+To have Actions open the PR, allow **Settings → Actions → General → Workflow
+permissions → Allow GitHub Actions to create and approve pull requests**.
+Under **Settings → Secrets and variables → Actions → Variables**, set
+`RELEASE_INVENTORY_PRS` to `true`. Only the separate proposal job gets
+contents and pull request write access. It creates one review branch and
+never approves or merges the PR. Review the diff and approve the CI run
+if GitHub prompts you. If PR creation fails, use the compare link in the
+summary or the artifact. Delete the variable to return to artifact-only mode.
 
 ### Fetching a build
 

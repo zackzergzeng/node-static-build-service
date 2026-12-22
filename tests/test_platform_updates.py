@@ -1,5 +1,6 @@
 """Offline checks for the Alpine upgrade report. No registry calls or installations."""
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 import gzip
 import hashlib
 import importlib.util
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
+import platform_security as security
 spec = importlib.util.spec_from_file_location("report", SCRIPTS / "check-platform-updates.py")
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
@@ -96,6 +98,88 @@ class ReviewTests(unittest.TestCase):
         self.database["distroversion"] = "v3.23"
         with self.assertRaisesRegex(ValueError, "security database"):
             report.review(self.current)
+
+
+class PlatformAlertTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+        self.pins = self.enterContext(patch.object(security, "dockerfile_pins",
+                                                  return_value=("3.25@sha256:" + "a" * 64, "1.2.6-r7")))
+        self.records = {"node-v26.15.0": {"alpine": "3.22", "musl": "1.2.5-r13"},
+                        "node-v26.15.1": {"alpine": "3.25", "musl": "1.2.6-r7"},
+                        "0.2.0": {}}
+        self.enterContext(patch.object(security, "RELEASES", self.records))
+        self.lifecycle = {"latest_stable": "v3.26", "release_branches": [
+            {"rel_branch": "v3.22", "eol_date": "2027-05-01",
+             "repos": [{"name": "main"}, {"name": "community", "eol_date": "2025-11-01"}]},
+            {"rel_branch": "v3.25", "eol_date": "2028-11-01",
+             "repos": [{"name": "main"}, {"name": "community", "eol_date": "2027-05-01"}]}]}
+        self.fixes = {"3.22": {"1.2.5-r13": ["CVE-2026-11111"]},
+                      "3.25": {"1.2.6-r6": ["CVE-2026-11111"]}}
+        self.errors = set()
+        self.requests = self.enterContext(patch.object(security, "fetch", side_effect=self.fetch))
+
+    def fetch(self, url):
+        if url == security.LIFECYCLE:
+            return json.dumps(self.lifecycle)
+        for series, records in self.fixes.items():
+            if url == f"https://secdb.alpinelinux.org/v{series}/main.json":
+                if series in self.errors:
+                    raise TimeoutError("untrusted details")
+                return json.dumps({"distroversion": "v" + series, "reponame": "main", "archs": security.ARCHES,
+                                   "packages": [{"pkg": {"name": "musl", "secfixes": records}}]})
+        self.fail(url)
+
+    def findings(self, repo=security.REPOSITORY):
+        return [(code, message) for code, message in security.platform_checks(repo, self.now) if code]
+
+    def test_no_alert_for_routine_updates_or_before_legacy_main_expires(self):
+        self.assertEqual(self.findings(), [])
+        self.assertEqual(self.requests.call_count, 3)
+        self.now = self.now.replace(year=2027, month=5, day=1)
+        self.assertEqual([code for code, _ in self.findings()], ["alpine", "alpine"])
+        self.assertIn("3.25 community", self.findings()[0][1])
+        self.assertIn("3.22 main", self.findings()[1][1])
+
+    def test_musl_reports_a_newer_fix_only_in_the_affected_series(self):
+        self.fixes["3.22"]["1.2.5-r14"] = ["CVE-2026-77777 ::warning::untrusted"]
+        self.fixes["3.25"]["1.2.6-r10"] = ["CVE-2026-88888"]
+        current, old = self.findings()
+        self.assertEqual([current[0], old[0]], ["musl", "musl"])
+        self.assertIn("builder, node-v26.15.1", current[1])
+        self.assertIn("CVE-2026-88888", current[1])
+        self.assertNotIn("CVE-2026-77777", current[1])
+        self.assertIn("node-v26.15.0", old[1])
+        self.assertNotIn("untrusted", old[1])
+        self.assertNotIn("CVE-2026-11111", old[1])
+        self.assertIn("(builder)", self.findings("another/repository")[0][1])
+
+    def test_missing_community_date_does_not_extend_support_or_hide_expired_main(self):
+        old, builder = self.lifecycle["release_branches"]
+        old["repos"].pop()  # Historical static musl only depends on main.
+        self.assertEqual(self.findings(), [])
+        del builder["repos"][1]["eol_date"]
+        builder["eol_date"] = "2026-12-21"
+        self.assertEqual([code for code, _ in self.findings()], ["alpine", "unknown"])
+
+    def test_supersession_requires_a_recorded_revision_of_the_exact_source(self):
+        self.fixes["3.22"]["1.2.5-r14"] = ["CVE-2026-77777"]
+        self.assertEqual(self.findings()[0][0], "musl")
+        self.records["node-v26.15.0-r2"] = self.records["node-v26.15.0"]
+        self.records["node-v26.15.0-r10"] = self.records["node-v26.15.1"]
+        self.assertEqual(self.findings(), [])
+        self.records["node-v24.0.1"] = self.records["node-v26.15.0"]
+        self.assertIn("node-v24.0.1", self.findings()[0][1])
+
+    def test_unknown_cannot_hide_a_confirmed_alert_or_leak_untrusted_data(self):
+        self.errors.add("3.25")
+        self.fixes["3.22"]["1.2.5-r14"] = ["CVE-2026-77777"]
+        self.lifecycle = None
+        findings = self.findings()
+        self.assertEqual([code for code, _ in findings], ["unknown", "unknown", "musl"])
+        self.assertNotIn("untrusted", str(findings))
+        self.fixes["3.22"] = {"1.2.5-r13": []}
+        self.assertEqual([code for code, _ in self.findings()], ["unknown"] * 3)
 
 
 if __name__ == "__main__":
