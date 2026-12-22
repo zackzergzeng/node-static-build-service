@@ -14,8 +14,9 @@ CPU and kernel before deployment. The bundled npm and npx are scripts requiring
 
 These are example tags. Check [all releases](https://github.com/zackzergzeng/node-static-build-service/releases)
 for newer builds and security updates. GitHub's **Latest** identifies the build service.
-The verifier ships with the service starting in `0.2.0`. Both v26.15.1 architectures
-have GitHub attestations for the archive and its OpenPGP signature. The
+For `-rN` packages, use the [updated verifier](#verifying-a-download).
+Both v26.15.1 architectures have GitHub attestations for the archive
+and its OpenPGP signature. The
 [three original x64 archives](#verifying-a-download) use pinned archive digests
 and still require authenticated signatures.
 
@@ -448,8 +449,9 @@ also record the Alpine and OpenSSL versions.
 ### Verifying a download
 
 Choose `arm64` for Linux AArch64 or `x64` for Linux x86-64. Download **all six
-files** for the same version and architecture. Use the trusted source tree of
-build service `0.2.0` or a later release, or a reviewed checkout of `main`.
+files** for the same version and architecture. Use a reviewed checkout of
+`main` to get current migration advice and support for new package revisions.
+The original build service `0.2.0` verifier can check the unsuffixed example below.
 Run the following from the repository root with Python 3.11+,
 GnuPG 2.4 and a current GitHub CLI with `gh attestation verify`.
 
@@ -484,7 +486,23 @@ for the original three Linux x64 packages.
 Only the exact first x64 archives for v22.24.0, v24.24.0 and v26.15.0
 predate these attestations. The verifier pins those names and SHA-256
 digests and still checks their signatures and all six files.
-The older `verify` command checks only the six downloaded files.
+The shorter `verify` command omits the archive attestation check.
+
+For a revision such as `v24.24.0-r2`, keep the suffix in `version` and in all
+six filenames. When a revision exceeds the local policy, both commands use
+read-only GitHub API calls to check the locked public release and its tag.
+The verifier reads only `release-policy.json` from the exact release commit
+and requires that revision to be the approved target there. The signature
+proof and, for `verify-all`, the archive proof must identify that same commit.
+If GitHub is unavailable or any check fails, stop. The lookup cannot add a
+major, authorize signing or change files in your checkout.
+
+Already downloaded `0.2.0` copies cannot do this lookup. Use a reviewed
+checkout containing this change. If you must keep the old verifier, use a
+disposable copy of `0.2.0` and replace only `.github/scripts/release-policy.json`
+with the file from the independently reviewed release commit. Run `verify-all`
+there. That older tool cannot check the proofs against a specific commit
+or warn about retirements. Never use policy files supplied with a download.
 
 ## GitHub-hosted builds
 
@@ -516,7 +534,24 @@ The release tag becomes `node-v24.24.0-r2`. Use `v24.24.0-r2` in download paths,
 file names and signing recovery. The upstream source, `node --version` and
 Node.js release notes still refer to `v24.24.0`. Verify both architectures and
 redeploy the new binaries. Older revisions remain verifiable and cannot be
-signed again. A new upstream patch starts at its ordinary unsuffixed tag.
+signed again. Once a new revision is registered, the updated verifier points
+users of earlier revisions to it. A new upstream patch starts at its ordinary
+unsuffixed tag.
+
+**Retiring an older patch.** Users of `v26.15.0` should verify and deploy
+[v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1).
+Verification of a retired package still checks the original files and prints
+the migration target on success. Authentic packages can still contain
+outdated static libraries.
+
+After registering and verifying both architectures of a replacement, submit
+a separate PR adding the two source versions to
+[release-retirements.json](.github/scripts/release-retirements.json).
+For example, `"v26.15.0": "v26.15.1"` retires all revisions of `v26.15.0`.
+CI requires both sources in the base inventory and a newer target in the
+same major. Leave out revision suffixes. The migration target follows later
+retirements and the highest **recorded** revision. Hosted builds and signing
+reject retired sources. A newer patch alone never retires another version.
 
 Pull requests from a branch of the same public repository compile
 `v26.13.1` for both architectures when the PR changes the image, build scripts, or
@@ -593,8 +628,9 @@ workflow** on `main`. The run summary links to the relevant build and releases.
 - An expired Alpine repository or a missing musl security fix raises an
   alert. The builder needs both `main` and `community`. For shipped static
   runtimes the check uses `main` and the musl fixes for the recorded Alpine
-  branch. It checks each Node source version until a reviewed `-rN` revision
-  of that same version supersedes it. All revisions retain integrity checks.
+  branch. It checks the highest recorded revision of each source until its
+  explicit retirement. The summary lists migration targets. Every historical
+  release retains its ID, tag, asset, signature and provenance checks.
   Routine image and package updates stay in the daily summary. An unavailable
   vendor feed leaves recovery unconfirmed.
 

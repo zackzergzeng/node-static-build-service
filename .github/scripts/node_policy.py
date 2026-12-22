@@ -5,12 +5,45 @@ import re
 import sys
 
 from node_metadata import read_json
+from node_release_inventory import RELEASES, latest_packages
 
 VERSION = re.compile(r"v([1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+DIRECTORY = Path(__file__).resolve().parent
+
+
+def revision(package):
+    """Unsuffixed packages are revision 1. Zero denotes an invalid suffix."""
+    _, marker, suffix = package.partition("-r")
+    if not marker:
+        return 1
+    if re.fullmatch(r"[1-9][0-9]{0,3}", suffix) and int(suffix) >= 2:
+        return int(suffix)
+    return 0
+
+
+def retirement_targets(mapping, records):
+    """Only reviewed, forward moves between recorded sources on the same line."""
+    if not isinstance(mapping, dict):
+        raise ValueError("expected a retirement map")
+    current = latest_packages(records)
+    for source, target in mapping.items():
+        if not all(isinstance(v, str) and VERSION.fullmatch(v) and v in current for v in (source, target)):
+            raise ValueError("retirements require two previously recorded stable Node sources")
+        old, new = (tuple(map(int, v[1:].split("."))) for v in (source, target))
+        if old[0] != new[0] or old >= new:
+            raise ValueError("replacement must be a newer source in the same major")
+    # Strictly increasing edges cannot cycle. A later retirement also redirects
+    # users of earlier sources to the final, still maintained package.
+    result = {}
+    for source, target in mapping.items():
+        while target in mapping:
+            target = mapping[target]
+        result[source] = current[target]
+    return result
 
 
 class Policy:
-    def __init__(self, data):
+    def __init__(self, data, *, retirements=None):
         keys = {"tracked_majors", "verify_only_majors", "regression_version"}
         if not isinstance(data, dict) or set(data) - {"rebuilds"} != keys:
             raise ValueError(f"expected {sorted(keys)} and optional rebuilds")
@@ -23,6 +56,7 @@ class Policy:
             raise ValueError("track at least one major and list each major exactly once")
         self.tracked = tuple(map(str, tracked))
         self.verifiable = frozenset(map(str, tracked + retired))
+        self.retirements = retirements or {}
         self.regression = data["regression_version"]
         if not self.allows(self.regression):
             raise ValueError("regression_version must be a stable vX.Y.Z in a tracked major")
@@ -48,18 +82,19 @@ class Policy:
     def allows_release(self, package, *, verify=False):
         if not isinstance(package, str):
             return False
-        node, _, suffix = package.partition("-r")
+        node = package.partition("-r")[0]
         if not self.allows(node, verify=verify):
             return False
         if not verify:
             return package == self.target(node)
         # Historical packages stay verifiable even after a new revision or EOL.
-        return package == node or bool(re.fullmatch(r"[1-9][0-9]{0,3}", suffix)
-                                       and 2 <= int(suffix) <= self.rebuilds.get(node, 1))
+        return 1 <= revision(package) <= self.rebuilds.get(node, 1)
 
     def allows(self, version, *, verify=False):
         match = isinstance(version, str) and VERSION.fullmatch(version)
-        return bool(match and match[1] in (self.verifiable if verify else self.tracked))
+        if verify:
+            return bool(match and match[1] in self.verifiable)
+        return bool(match and match[1] in self.tracked and version not in self.retirements)
 
     def majors(self, selection):
         if selection == "all":
@@ -73,14 +108,21 @@ class Policy:
 
 @cache
 def policy():
-    return Policy(read_json(Path(__file__).resolve().with_name("release-policy.json")))
+    mapping = read_json(DIRECTORY / "release-retirements.json")
+    rules = Policy(read_json(DIRECTORY / "release-policy.json"),
+                   retirements=retirement_targets(mapping, RELEASES))
+    for tag in RELEASES:
+        if tag.startswith("node-") and not rules.allows_release(tag[5:], verify=True):
+            raise ValueError(f"{tag} must remain verifiable under the hosted policy")
+    return rules
 
 
 def main(args):
     rules = policy()
     match args:
-        case ["transition", previous]:
+        case ["transition", previous, inventory]:
             rules.check_transition(Policy(read_json(Path(previous))))
+            retirement_targets(read_json(DIRECTORY / "release-retirements.json"), read_json(Path(inventory)))
         case ["target", node]:
             print(rules.target(node))
         case ["source", package]:

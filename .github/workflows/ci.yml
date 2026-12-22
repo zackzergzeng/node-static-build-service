@@ -17,19 +17,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Check reviewed revisions and append-only release inventory
+      - name: Check reviewed revisions, retirements and append-only release inventory
         if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git show "$BASE:.github/scripts/release-policy.json" > "$RUNNER_TEMP/previous-policy.json"
-          python3 -B .github/scripts/node_policy.py transition "$RUNNER_TEMP/previous-policy.json"
           inventory=.github/scripts/release-inventory.json
-          # The migration PR introduces this file. Later PRs must retain every record.
-          if git cat-file -e "$BASE:$inventory" 2>/dev/null; then
-            git show "$BASE:$inventory" > "$RUNNER_TEMP/previous-inventory.json"
-            python3 -B .github/scripts/node_release_inventory.py transition "$RUNNER_TEMP/previous-inventory.json"
-          fi
+          git show "$BASE:$inventory" > "$RUNNER_TEMP/previous-inventory.json"
+          python3 -B .github/scripts/node_release_inventory.py transition "$RUNNER_TEMP/previous-inventory.json"
+          python3 -B .github/scripts/node_policy.py transition \
+            "$RUNNER_TEMP/previous-policy.json" "$RUNNER_TEMP/previous-inventory.json"
       - name: Verify and run ShellCheck
         shell: bash
         run: |

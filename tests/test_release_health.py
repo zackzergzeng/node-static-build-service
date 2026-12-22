@@ -158,6 +158,11 @@ class HealthTests(unittest.TestCase):
         self.releases = []
         self.assertIn("overdue", self.check("alert-lag"))
 
+    def test_upstream_rollback_to_a_retired_source_never_reports_recovery(self):
+        self.rules.retirements["v26.15.0"] = "v26.15.1"
+        health.index.return_value = self.sources[3:]
+        self.assertIn("retired source", self.check("unknown"))
+
     def test_unreadable_data_cannot_report_recovery_or_mask_a_known_failure(self):
         health.index.side_effect = TimeoutError("::error::untrusted upstream message")
         self.assertNotIn("untrusted", self.check("unknown"))
@@ -251,7 +256,8 @@ class InventoryTests(unittest.TestCase):
         self.enterContext(patch.object(health, "platform_checks", return_value=[]))
         self.enterContext(patch.object(health, "index", return_value=[source]))
         self.enterContext(patch.object(health, "policy", return_value=Policy({
-            "tracked_majors": [26], "verify_only_majors": [22, 24], "regression_version": "v26.13.1"})))
+            "tracked_majors": [26], "verify_only_majors": [22, 24], "regression_version": "v26.13.1"},
+            retirements={"v26.15.0": "v26.15.1"})))
 
         def check(expected, response=tags, *, inventory=True):
             output.write_text("")
@@ -262,7 +268,12 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(output.read_text(), f"health={expected}\n" + ("inventory=true\n" if inventory else ""))
             return log.getvalue()
 
-        check("healthy")
+        self.assertIn("Migration target: node-v26.15.1", check("healthy"))
+        old = "node-v26.15.0"
+        with patch.dict(self.public[old], assets=self.public[old]["assets"][:-1]):
+            self.assertIn(old + " failed the asset check", check("alert-assets"))
+        with patch.dict(self.public[old], id=1):
+            self.assertIn(old + " no longer matches", check("alert-history-lock"))
         check("unknown", TimeoutError(), inventory=False)
         check("unknown", [{}], inventory=False)
         check("unknown", tags[:-1], inventory=False)

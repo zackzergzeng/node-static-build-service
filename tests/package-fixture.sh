@@ -4,6 +4,13 @@ fixture_scripts() {
   local repo="$1" dest="$2"
   cp -R "$repo/.github/scripts" "$dest"
   cp "$repo/tests/fixtures/node-workflow/release-policy.json" "$dest/"
+  # Pair the frozen policy with the original records, even after a real -r2 ships.
+  printf '{}\n' > "$dest/release-retirements.json"
+  PYTHONPATH="$dest" python3 -BP - <<'PY'
+import json
+from node_release_inventory import BEFORE_LOCK, INVENTORY, RELEASES
+INVENTORY.write_text(json.dumps({tag: item for tag, item in RELEASES.items() if item["id"] in BEFORE_LOCK}))
+PY
 }
 
 # Independent example of the original full archive format. No Node install required.

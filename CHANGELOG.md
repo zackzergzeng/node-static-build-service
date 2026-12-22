@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release health reports expired Alpine support and missing musl security
   fixes for the builder and recorded Node packages. It prepares an append-only
   inventory update for newly locked releases, with optional PR creation.
+- Reviewed retirements keep historical packages verifiable and direct users
+  to a registered replacement. Migrate from `v26.15.0` to `v26.15.1`.
 
 ### Changed
 
@@ -33,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Draft discovery](https://github.com/zackzergzeng/node-static-build-service/pull/16)
   retries read-only lookups when GitHub takes time to list a newly created
   draft. The publisher creates the draft only once.
+- The download verifier can authenticate a newer `-rN` revision using the
+  policy at its locked release commit and commit-bound attestations.
 
 ## [0.2.0] - 2026-12-17
 

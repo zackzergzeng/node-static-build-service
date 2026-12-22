@@ -12,9 +12,10 @@ import sys
 import tempfile
 import time
 
-from node_metadata import check_metadata, sha256
-from node_policy import policy
-from node_release_inventory import REPOSITORY, check_history, listed_releases, predates_lock, recorded, release_tags
+from node_metadata import check_metadata, parse_json, sha256
+from node_policy import Policy, policy, revision
+from node_release_inventory import (RELEASES, REPOSITORY, check_history, latest_packages, listed_releases,
+                                    predates_lock, recorded, release_tags)
 
 # Only these original bytes predate archive provenance. All six packages
 # (including these three) still need a workflow-authenticated GPG signature.
@@ -99,6 +100,51 @@ def verify_download(repo, archive, *, provenance, commit=None):
                 proof.write_text("".join(json.dumps(bundle) + "\n" for bundle in bundles))
                 verify_identity(repo, archive, proof, "publish-node", commit=commit)
     print(f"Verified {archive.name} ({digest})")
+
+
+def revision_commit(package):
+    """Read data only from the locked release's commit. Never update the local signing policy."""
+    def api(path, *options):
+        return gh("api", "--hostname", "github.com", f"repos/{REPOSITORY}/{path}", *options)
+
+    tag = "node-" + package
+    release = parse_json(api(f"releases/tags/{tag}"))
+    require(isinstance(release, dict) and release.get("tag_name") == tag and
+            release.get("draft") is False and release.get("prerelease") is False and
+            release.get("published_at") and release.get("immutable") is True,
+            f"{tag}: expected a locked public release")
+    commit = release.get("target_commitish")
+    require(isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit) and
+            api(f"commits/refs/tags/{tag}", "--jq", ".sha") == commit,
+            f"{tag}: expected the tag to match the workflow commit")
+    data = api(f"contents/.github/scripts/release-policy.json?ref={commit}",
+               "-H", "Accept: application/vnd.github.raw+json")
+    require(Policy(parse_json(data)).allows_release(package),
+            f"{tag}: revision was not the approved target at the release commit")
+    return commit
+
+
+def verify_archive(archive, *, provenance):
+    rules = policy()
+    match = re.fullmatch(r"node-(v[^-]+(?:-r[0-9]+)?)-linux-(?:x64|arm64)\.tar\.xz", archive.name)
+    require(match, "expected the original archive name")
+    package = match[1]
+    source = package.partition("-r")[0]
+    commit = None
+    if not rules.allows_release(package, verify=True):
+        require(rules.allows(source, verify=True) and revision(package) >= 2,
+                "expected a valid revision of a locally verifiable source")
+        commit = revision_commit(package)
+    verify_download(REPOSITORY, archive, provenance=provenance, commit=commit)
+    if target := rules.retirements.get(source):
+        reason = f"node-{source} is retired from platform maintenance"
+    else:
+        target = latest_packages(RELEASES).get(source)
+        if not target or revision(target) <= revision(package):
+            return
+        reason = f"node-{package} has been superseded"
+    print(f"Warning: {reason}. Migrate to https://github.com/{REPOSITORY}/releases/tag/node-{target}",
+          file=sys.stderr)
 
 
 def lookup(repo, tag, commit):
@@ -344,11 +390,7 @@ def main():
         prepare(os.environ["GITHUB_REPOSITORY"], Path(sys.argv[2]), audit_package)
         return
     if len(sys.argv) == 3 and sys.argv[1] in ("verify", "verify-all"):
-        archive = Path(sys.argv[2]).absolute()
-        match = re.fullmatch(r"node-(v[^-]+(?:-r[0-9]+)?)-linux-(?:x64|arm64)\.tar\.xz", archive.name)
-        require(match and policy().allows_release(match[1], verify=True),
-                "expected the original archive name")
-        verify_download(REPOSITORY, archive, provenance=sys.argv[1] == "verify-all")
+        verify_archive(Path(sys.argv[2]).absolute(), provenance=sys.argv[1] == "verify-all")
         return
     require(sys.argv[1:] in (["prepare"], ["publish"]), "expected prepare, publish, audit, inventory DIR or verify[-all] ARCHIVE")
     release = Release(os.environ["GITHUB_REPOSITORY"], os.environ["NODE_VERSION"],

@@ -9,6 +9,7 @@
 !.github/scripts/node-*.sh
 !.github/scripts/node_*.py
 !.github/scripts/release-policy.json
+!.github/scripts/release-retirements.json
 !.github/scripts/release-inventory.json
 !.github/scripts/node-smoke.js
 !.github/scripts/licenses
