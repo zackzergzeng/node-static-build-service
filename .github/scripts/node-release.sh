@@ -11,8 +11,8 @@
 #
 # plan writes the full versions to build, one per line. Majors with no stable
 # source release are reported on stderr and omitted.
-# publish creates a missing release with --latest=false, then uploads the
-# tar.xz, checksum and manifest. A self-hosted signature must verify
+# Both publishers stage new releases in drafts and preserve Latest.
+# A self-hosted signature must verify
 # with SIGN_KEY_ID. Existing asset names are left in place.
 #
 # REPO_PRIVATE must be the string false before any network call. The string
@@ -625,6 +625,19 @@ cmd_publish() {
     token="$(gh_cmd auth token --hostname github.com)" || die "GitHub authentication required"
   fi
   load_release "$tag"
+  if [[ "$self_hosted" == 1 ]] && { [[ "$rel_status" == 404 || "${PUBLISH_ARCHES:-current}" != current ]] ||
+      jq -e '.draft or ((.body // "") | contains("<!-- node-static-build-service self-hosted-v1 "))' "$rel_body" >/dev/null; }; then
+    [[ -n "$local_hash" && -s "$sha" && -s "$manifest" ]] ||
+      die "need the verified archive and both sidecars to stage a self-hosted release"
+    if [[ -z "$notes_file" ]]; then
+      notes_file="$tmp/release-notes.md"
+      write_notes "$notes_file" "$version" "$repo"
+    fi
+    local known_id=""
+    if [[ "$rel_status" == 200 ]]; then known_id="$(jq -er '.id | numbers' "$rel_body")"; fi
+    python3 -B "$script_dir/node_self_release.py" "$repo" "$tag" "$arch" "$assets_dir" "$notes_file" "$known_id"
+    return
+  fi
   if [[ "$rel_status" == 404 ]]; then
     [[ -n "$local_hash" ]] || die "local tarball missing for ${tag}; release was not created"
     [[ -s "$sha" && -s "$manifest" ]] || die "refusing to publish without both archive sidecars"

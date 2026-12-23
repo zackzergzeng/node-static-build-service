@@ -11,7 +11,9 @@ tmp="$(mktemp -d)"
 keys=$tmp/gpg
 export GH_BIN="$tmp/gh" GH_LOG="$tmp/uploads" NODE_VERSION=v24.24.0
 export RELEASE_FIXTURE_DIR="$tmp/releases" SIGN_OUTPUT="$tmp/signed"
+export MOCK_GH="$root/tests/self-hosted-api.py" EXPECTED_FILES=4
 unset GH_TOKEN GITHUB_TOKEN PUBLISH_GITHUB_REPO SIGN_KEY_ID GNUPGHOME NOTIFY_WEBHOOK OPENSSL_VERSION
+unset PUBLISH_ARCHES
 trap 'gpgconf --homedir "$keys" --kill all || true; rm -rf "$tmp"' EXIT
 mkdir -m 700 "$keys" "$RELEASE_FIXTURE_DIR" "$tmp/dist" "$SIGN_OUTPUT"
 printf '404\n' > "$RELEASE_FIXTURE_DIR/node-$NODE_VERSION.http"
@@ -19,11 +21,15 @@ cat > "$GH_BIN" <<'MOCK'
 #!/bin/sh
 set -eu
 [ "$GH_TOKEN" = 'test-token' ]
-[ "$GNUPGHOME" != "$TEST_PRIVATE_HOME" ]
-# Only the exported public key is available in the uploader's keyring.
-[ -z "$(gpg --batch --list-secret-keys --with-colons 2>/dev/null)" ]
+if [ -n "${SIGN_KEY_ID:-}" ]; then
+  [ "$GNUPGHOME" != "$TEST_PRIVATE_HOME" ]
+  # Only the exported public key is available in the uploader's keyring.
+  [ -z "$(gpg --batch --list-secret-keys --with-colons 2>/dev/null)" ]
+else
+  [ -z "${GNUPGHOME:-}" ]
+fi
 echo "$@" >> "$GH_LOG"
-if [ "$2" = upload ] && [ "${FAIL_UPLOAD:-}" = yes ]; then exit 1; fi
+exec python3 -B "$MOCK_GH" "$@"
 MOCK
 chmod +x "$GH_BIN"
 export TEST_PRIVATE_HOME="$keys"
@@ -106,9 +112,54 @@ reject publish
 [[ ! -s "$GH_LOG" ]]
 cp "$tmp/saved" "$file.asc"
 EXPECTED_SHA256=bad reject publish
-FAIL_UPLOAD=yes reject publish
+state="$RELEASE_FIXTURE_DIR/node-$NODE_VERSION.json"
+CHANGE=tag reject publish
+[[ ! -f "$state" ]]
+CHANGE=lag FAIL_UPLOAD=yes reject publish
+jq -e '.draft and (.assets | length == 1)' "$state" >/dev/null
 [[ -s "$file" && -s "$file.asc" ]]
 publish
+publish
+jq -e '(.draft | not) and .immutable and (.assets | length == 4)' "$state" >/dev/null
+[[ "$(grep -c -- '--method POST' "$GH_LOG")" == 5 && "$(grep -c -- '--method PATCH' "$GH_LOG")" == 1 ]]
 grep -Fq "$file.asc" "$GH_LOG"
 [[ ! -e "$GH_LOG.executed" ]]
 echo 'ok  publisher verifies with only a public key and never runs the downloaded node'
+
+unset SIGN_KEY_ID
+export PUBLISH_ARCHES=all EXPECTED_FILES=6 GH_TOKEN=test-token
+stage() {
+  bash "$here/node-release.sh" publish --self-hosted --repo example/node \
+    --version "$NODE_VERSION" --assets-dir "$PWD" --arch "$1"
+}
+for pair in 'x64 arm64' 'arm64 x64'; do
+  read -r first second <<< "$pair"
+  export RELEASE_FIXTURE_DIR="$tmp/$first"
+  mkdir "$RELEASE_FIXTURE_DIR"
+  printf '404\n' > "$RELEASE_FIXTURE_DIR/node-$NODE_VERSION.http"
+  state="$RELEASE_FIXTURE_DIR/node-$NODE_VERSION.json"
+  cd "$RELEASE_FIXTURE_DIR"
+  : > "$GH_LOG"
+  for cpu in "$first" "$second"; do pack_asset "$PWD" "$NODE_VERSION" "dual" "$cpu"; done
+  FAIL_UPLOAD=yes reject stage "$first"
+  reject stage "$second"
+  grep -Fq "finish staging $first" "$tmp/reject.log"
+  stage "$first"
+  stage "$first"
+  jq -e '.draft and (.assets | length == 3)' "$state" >/dev/null
+  PUBLISH_ARCHES=current reject stage "$second"
+  for fault in foreign target duplicate hash; do CHANGE="$fault" reject stage "$second"; done
+  [[ "$(grep -c -- '--method POST' "$GH_LOG")" == 4 ]]
+  FAIL_UPLOAD=yes reject stage "$second"
+  for fault in missing extra tag replace; do CHANGE="$fault" reject stage "$second"; done
+  jq -e '.draft and (.assets | length == 6)' "$state" >/dev/null
+  ! grep -q -- '--method PATCH' "$GH_LOG" || exit 1
+  stage "$second"
+  stage "$first"
+  stage "$second"
+  jq -e '(.draft | not) and .immutable and (.assets | length == 6)' "$state" >/dev/null
+  pack_asset "$PWD" "$NODE_VERSION" "different bytes" "$first"
+  reject stage "$first"
+  [[ "$(grep -c -- '--method POST' "$GH_LOG")" == 7 && "$(grep -c -- '--method PATCH' "$GH_LOG")" == 1 ]]
+  echo "ok  $first then $second resumes one draft, verifies both sets and publishes exactly once"
+done

@@ -401,6 +401,7 @@ NODE_VERSION=v24.24.0 bash release.sh --existing
 | `BUILDER_IMAGE` | Local image tag, default `node-static-build-service`. Each run pins its image ID. |
 | `GNUPGHOME` / `SIGN_KEY_ID` | Dedicated keyring outside `DATA_DIR` and the signing key fingerprint. See [self-hosted signing](#optional-signing-on-a-self-hosted-builder). |
 | `PUBLISH_GITHUB_REPO` | Set to your own `owner/repo` to enable publication. |
+| `PUBLISH_ARCHES` | `current` (default) publishes the host architecture. Set `all` on both hosts for one x64 + arm64 release. |
 | `GH_TOKEN` | Fine-grained token with **Contents: Read and write** on that repository. `GITHUB_TOKEN` is also accepted. |
 | `NOTIFY_WEBHOOK` | Optional secret URL for start, completion and failure messages. |
 | `NOTIFY_FORMAT` / `NOTIFY_HOST` | `plain` (default), `wecom`, `dingtalk` or `feishu` and a display name (default host name). |
@@ -412,22 +413,33 @@ signer mounts the keyring. Only the uploader receives the token and, when
 signing is enabled, the public key. A separate container sends notifications.
 Custom packages and unverified sources are ineligible.
 
-The job creates a Release tagged `node-v<version>` and uploads the archive,
-its SHA-256 sidecar, its full-distribution manifest, and the verified signature
-when signing is enabled. An x64 builder and an arm64 builder can append their packages
-to the same Release.
+For a new `node-v<version>` the uploader pins the target repository's default
+branch commit and stages a draft. It verifies the archive, SHA-256 file,
+full-distribution manifest and optional detached signature against GitHub's
+asset digests before publishing. This also works with immutable releases.
 
-On retry, the publisher compares the checksum and manifest with GitHub's
-SHA-256 digest for the uploaded archive. If an upload stopped before both
-metadata files arrived, it checks the layout of the exact archive identified
-by that digest and supplies the missing files. If the archive lacks a digest,
-has an unexpected layout, or conflicts with existing metadata, the run
-fails and preserves the existing assets. A self-hosted upload also fails if
-a remote archive with the same name has different bytes. Both copies are kept.
+For **both architectures**, set the same repository, Node version, image
+configuration and signing mode on both hosts. Run this first on one host
+and then on the other, in either order, with credentials set as above.
+
+```sh
+NODE_VERSION=v24.24.0 PUBLISH_ARCHES=all bash release.sh
+# Retry on the interrupted host using its original files.
+NODE_VERSION=v24.24.0 PUBLISH_ARCHES=all bash release.sh --existing
+```
+
+The first host leaves a draft with its verified file digests in a hidden
+comment. Keep the draft intact. The second checks those files and its own
+before publishing. Each host verifies its own signature locally. The hosts
+do not need to share a private key. Use only trusted writers for the target
+repository. Run the two uploads in sequence to avoid competing draft creation.
+Retries skip matching files. Conflicting files, unrelated drafts, occupied
+tags or unexpected assets stop publication for inspection. A locked release
+cannot receive another architecture later. Older mutable releases retain
+their existing metadata repair path.
 
 These tags are deliberately separate from the project's own semver tags such
-as `0.3.0`. Releases are created with `--latest=false` so a Node build does
-not become the repository's "Latest" release.
+as `0.3.0`. Node builds preserve the repository's "Latest" release.
 
 Without `PUBLISH_GITHUB_REPO`, artifacts stay under `$DATA_DIR/output`. A failed publish sends a webhook notification when
 `NOTIFY_WEBHOOK` is set and leaves local artifacts in place.
