@@ -12,8 +12,12 @@
 | --- | --- | --- |
 | [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` 选 `linux-x64`，`aarch64` 选 `linux-arm64` | 下载同一版本和架构的六个文件，在可信的构建服务源码目录运行 [`verify-all`](#校验下载)。缺文件、缺证明或校验失败时请停止。 |
 
+> [!IMPORTANT]
+> 本项目的 `v26.15.0` 两种架构均已停止平台维护，原文件仍接受完整性检查。
+> 请先[验签](#校验下载)，再迁移到 [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1)。
+
 上表是版本示例。请先看[全部发布记录](https://github.com/zackzergzeng/node-static-build-service/releases)中有没有更新或安全修订。
-GitHub 的 **Latest** 指向构建服务自身。带 `-rN` 的修订包请使用
+GitHub 的 [Latest](https://github.com/zackzergzeng/node-static-build-service/releases/latest) 指向构建服务自身。带 `-rN` 的修订包请使用
 [构建服务 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0)
 或更高版本中的[验签工具](#校验下载)。
 v26.15.1 的两个架构均提供压缩包和 OpenPGP 签名的 GitHub 证明。
@@ -24,7 +28,8 @@ v26.15.1 的两个架构均提供压缩包和 OpenPGP 签名的 GitHub 证明。
 
 ## 上手
 
-在本目录执行：
+请使用仍受支持的 Linux Docker Engine，启用 BuildKit 并安装 Buildx 插件。
+旧主机请先查看 [Docker 环境要求](#docker-环境要求)。在本目录执行以下命令。
 
 ```sh
 docker build -t node-static-build-service .
@@ -35,7 +40,7 @@ docker run -d --name node-static-build --restart=always \
   node-static-build-service
 ```
 
-也可以：`docker compose up -d --build`（旧版用 `docker-compose`）。
+已安装 Docker Compose 插件时，也可以运行 `docker compose up -d --build`。
 
 生产环境可以把数据目录固定到宿主机路径，例如
 `-v /opt/node-static-build:/data`。若 `getenforce` 显示 `Enforcing`，挂载写成
@@ -366,7 +371,7 @@ NODE_VERSION=v24.24.0 PUBLISH_ARCHES=all bash release.sh --existing
 重跑会跳过内容相同的文件，遇到内容冲突、无关草稿、已有标签或多余附件时停止并保留现场。
 锁定后无法再追加另一种架构。旧的可变 Release 仍可按原有流程补齐元数据。
 
-Node 标签与项目自身的版本标签（例如 `0.3.0`）分开，发布时保留仓库的 Latest 指向。
+Node 标签与项目自身的版本标签（例如 `0.3.1`）分开，发布时保留仓库的 Latest 指向。
 
 不设置 `PUBLISH_GITHUB_REPO` 时，产物只留在 `$DATA_DIR/output`。
 发布失败会走现有的 webhook 通知（如果配置了 `NOTIFY_WEBHOOK`），并且不会
@@ -387,7 +392,7 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 
 Linux AArch64 选 `arm64`，Linux x86-64 选 `x64`。下载同一版本、同一架构的
 压缩包及配套文件，共 **6 个文件**。请完整解压
-[构建服务 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0)
+[构建服务 0.3.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.1)
 或更高版本的可信源码包，保留隐藏目录 `.github`。验签工具使用该副本中的退役记录。
 如需最新迁移提示，请使用已审阅的 `main` 源码。
 请在源码根目录执行下面的命令。需要 Python 3.11+、GnuPG 2.4 和支持
@@ -573,7 +578,7 @@ GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scri
 
 **不要**用仓库的 "Latest" Release 或
 `/repos/{owner}/{repo}/releases/latest` 来下载这些二进制。"Latest" 留给
-像 `0.3.0` 这样的项目版本。
+像 `0.3.1` 这样的项目版本。
 
 下载已知的 Node 版本：
 
@@ -652,13 +657,21 @@ GPG 代理需要在该目录中创建套接字和锁文件。
 停止上传。若目录中已有 `.asc`，发布时也需要配置 `SIGN_KEY_ID`。
 签名或上传失败会返回非零退出码，保留本地产物。
 
-## CentOS 7 与较老的 Docker
+## Docker 环境要求
 
-Alpine 3.14 及以后会用到 `faccessat2`。Docker 20.10 之前的版本（包括 CentOS 7
-自带的 docker 1.13）默认 seccomp 策略会拦截它，表现为 `make`、`[ -x ]` 等报
-`Operation not permitted`。推荐从 Docker 官方源安装 docker-ce 20.10 或更新版本；
-或者 `docker run` 时加 `--security-opt seccomp=unconfined`。Dockerfile 没有使用
-`--platform`、多阶段构建、BuildKit 等新特性，老版本 docker 也能构建镜像。
+Dockerfile 使用 [`COPY --chmod`](https://docs.docker.com/reference/dockerfile/#copy---chmod)，
+需要 1.2 或更高版本的 Dockerfile 前端。请用 [BuildKit](https://docs.docker.com/build/buildkit/)
+构建 Linux 镜像。用 `docker version` 检查引擎，用 `docker buildx inspect` 检查构建器。
+不支持 CentOS 7 自带的 Docker 1.13。
+
+请保留 Docker 默认的 seccomp 策略。在 Alpine 中执行 `make` 或 `[ -x ]`
+出现 `Operation not permitted` 时，可能是旧容器运行时或 libseccomp 拦截了 `faccessat2`。
+请一并升级宿主机系统、Docker 和 libseccomp，或迁移到同架构且受支持的构建主机。
+仅搬运镜像无法改变宿主机的系统调用策略。部署前请验证压缩包，并在目标内核上试运行。
+
+SELinux 为 `Enforcing` 时，请使用专用私有数据目录，挂载时加 `:Z`，例如
+`-v /opt/node-static-build:/data:Z`。镜像内已有 Python、GnuPG 和 Bash。
+使用 `release.sh` 时宿主机也需要 Bash 和常用 Linux 命令。建议用原生 x64 和 ARM64 主机编译。
 
 ## 查看测试和发布结果
 

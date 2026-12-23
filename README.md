@@ -12,8 +12,13 @@ CPU and kernel before deployment. The bundled npm and npx are scripts requiring
 | --- | --- | --- |
 | [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` → `linux-x64`, `aarch64` → `linux-arm64` | Get all six files for **one** target. Run [`verify-all`](#verifying-a-download) from trusted build service source. Stop if any file or proof is missing or verification fails. |
 
+> [!IMPORTANT]
+> Platform maintenance has ended for this project's `v26.15.0` builds on both architectures.
+> [Verify](#verifying-a-download) and deploy [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1).
+> Integrity checks continue for the original files.
+
 These are example tags. Check [all releases](https://github.com/zackzergzeng/node-static-build-service/releases)
-for newer builds and security updates. GitHub's **Latest** identifies the build service.
+for newer builds and security updates. GitHub's [Latest](https://github.com/zackzergzeng/node-static-build-service/releases/latest) identifies the build service.
 For `-rN` packages, use the [download verifier](#verifying-a-download)
 included in [build service 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0) or later.
 Both v26.15.1 architectures have GitHub attestations for the archive
@@ -64,6 +69,9 @@ addons**.
 
 ## Quick start
 
+Use a supported Linux Docker Engine with BuildKit and the Buildx plugin.
+See [Docker requirements](#docker-requirements) before using an older host.
+
 ```sh
 docker build -t node-static-build-service .
 mkdir -p data
@@ -73,7 +81,7 @@ docker run -d --name node-static-build --restart=always \
   node-static-build-service
 ```
 
-Or: `docker compose up -d --build`.
+With the Docker Compose plugin, run `docker compose up -d --build`.
 
 The default schedule is `15 4 * * *` in the container time zone (`TZ`,
 default `UTC`). Common environment variables:
@@ -439,7 +447,7 @@ cannot receive another architecture later. Older mutable releases retain
 their existing metadata repair path.
 
 These tags are deliberately separate from the project's own semver tags such
-as `0.3.0`. Node builds preserve the repository's "Latest" release.
+as `0.3.1`. Node builds preserve the repository's "Latest" release.
 
 Without `PUBLISH_GITHUB_REPO`, artifacts stay under `$DATA_DIR/output`. A failed publish sends a webhook notification when
 `NOTIFY_WEBHOOK` is set and leaves local artifacts in place.
@@ -463,7 +471,7 @@ also record the Alpine and OpenSSL versions.
 
 Choose `arm64` for Linux AArch64 or `x64` for Linux x86-64. Download **all six
 files** for the same version and architecture. Extract the full source archive
-from [build service 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0)
+from [build service 0.3.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.1)
 or a later trusted release, including the hidden `.github` directory. The
 verifier uses the retirement records in that copy. For the latest migration
 advice, use a reviewed checkout of `main`.
@@ -702,7 +710,7 @@ summary or the artifact. Delete the variable to return to artifact-only mode.
 
 Do **not** use the repository's "Latest" release or
 `/repos/{owner}/{repo}/releases/latest` for these binaries. That pointer is
-kept for project releases such as `0.3.0`.
+kept for project releases such as `0.3.1`.
 
 Download a known Node version:
 
@@ -799,25 +807,25 @@ exact key. Each new or cached `*.tar.xz.asc` must verify against both the
 configured key and the archive. A missing key or a bad signature stops
 publication. A pre-existing `.asc` also requires `SIGN_KEY_ID` for publication.
 
-## Older Docker / CentOS 7 hosts
+## Docker requirements
 
-- **Docker version and seccomp.** Alpine 3.14 and later use the `faccessat2`
-  syscall. Docker versions before 20.10 (including the docker 1.13 package
-  that shipped with CentOS 7) have a default seccomp profile that blocks it,
-  which shows up as `Operation not permitted` from `make` or `[ -x ]`. Either
-  install docker-ce 20.10 or newer from Docker's official repository, or pass
-  `--security-opt seccomp=unconfined` (and, if `docker build` itself fails,
-  build the image on a newer daemon and `docker save` / `docker load` it).
-- The Dockerfile avoids `--platform`, multi-stage builds, and BuildKit-only
-  features so an older daemon can still build the image.
-- **SELinux.** If `getenforce` reports `Enforcing`, mount the volume with
-  `:Z`, for example `-v /opt/node-static-build:/data:Z`.
-- The host does not need a recent python3, gpg, or bash; those live in the
-  container.
+The Dockerfile uses [`COPY --chmod`](https://docs.docker.com/reference/dockerfile/#copy---chmod),
+which needs Dockerfile frontend 1.2 or later. Use [BuildKit](https://docs.docker.com/build/buildkit/)
+for Linux containers. Check the engine with `docker version` and the builder
+with `docker buildx inspect`. Docker 1.13 on CentOS 7 is unsupported.
 
-Building a multi-arch *image* with `docker buildx --platform linux/amd64,linux/arm64`
-is possible, but compiling Node itself is much faster on a real machine of
-that architecture. QEMU emulation can be tens of times slower.
+Keep Docker's default seccomp profile enabled. If Alpine reports
+`Operation not permitted` during `make` or `[ -x ]`, an old runtime or
+libseccomp may be blocking `faccessat2`. Upgrade the host OS, Docker and
+libseccomp together, or move the build to a supported host of the target
+architecture. Verify the archive before deployment and test it on the
+target kernel. Moving an image alone leaves the host syscall policy unchanged.
+
+On an enforcing SELinux host, use a dedicated private data directory and
+the `:Z` volume suffix, for example `-v /opt/node-static-build:/data:Z`.
+The image provides Python, GnuPG and Bash. The optional `release.sh`
+wrapper also needs Bash and standard Linux utilities on the host.
+Use native x64 and ARM64 machines for compilation where possible.
 
 ## Resource needs
 
