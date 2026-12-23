@@ -49,6 +49,17 @@ RELEASES = validate_inventory(read_json(INVENTORY))
 HISTORY = {tag: (item["id"], item["commit"]) for tag, item in RELEASES.items()}
 
 
+def latest_packages(records):
+    """Select only recorded packages. A planned rebuild may not have shipped yet."""
+    current = {}
+    for tag in records:
+        if tag.startswith("node-"):
+            package = tag[5:]
+            source, _, suffix = package.partition("-r")
+            current[source] = max(current.get(source, (0, "")), (int(suffix or 1), package))
+    return {source: package for source, (_, package) in current.items()}
+
+
 def recorded(repo, tag, release):
     """Never turn the disappearance of a known release into a new build."""
     if repo.casefold() != REPOSITORY or tag not in HISTORY:

@@ -14,7 +14,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
-from node_policy import Policy, policy
+from node_policy import Policy, policy, retirement_targets
+from node_release_inventory import BEFORE_LOCK, RELEASES
 
 FUTURE = {"tracked_majors": [24, 26, 28], "verify_only_majors": [22],
           "regression_version": "v28.0.1"}
@@ -46,6 +47,11 @@ class PolicyTests(unittest.TestCase):
         shutil.copytree(SCRIPTS, self.scripts)
         self.config = self.scripts / "release-policy.json"
         self.config.write_text(json.dumps(FUTURE))
+        self.retirements = self.scripts / "release-retirements.json"
+        self.retirements.write_text("{}")
+        self.inventory = self.scripts / "release-inventory.json"
+        self.originals = {tag: item for tag, item in RELEASES.items() if item["id"] in BEFORE_LOCK}
+        self.inventory.write_text(json.dumps(self.originals))
         (self.work / "index").write_text(json.dumps([
             {"version": f"v{major}.0.1", "files": ["src"]} for major in [22, 24, 26, 28]]))
         self.env = dict(PATH=os.environ["PATH"], REPO_PRIVATE="false", RUNNER_TEMP=str(self.work),
@@ -73,6 +79,53 @@ class PolicyTests(unittest.TestCase):
         self.call(self.publish + ["v22.0.1"], error="tracked major")
         self.assertTrue(Policy(FUTURE).allows("v22.0.1", verify=True))
         self.assertFalse(Policy(FUTURE).allows("v22.0.1"))
+
+    def test_only_recorded_forward_moves_within_a_line_can_retire_a_source(self):
+        records = {f"node-v26.{n}.0": {} for n in (8, 9, 10)}
+        records.update({"node-v26.10.0-r10": {}, "node-v26.10.0-r2": {}, "node-v28.0.0": {}})
+        mapping = {"v26.8.0": "v26.9.0", "v26.9.0": "v26.10.0"}
+        self.assertEqual(retirement_targets(mapping, records), dict.fromkeys(mapping, "v26.10.0-r10"))
+        self.assertEqual(retirement_targets({}, records), {})
+        for bad in (None, [], {"v26.7.0": "v26.9.0"}, {"v26.9.0": "v26.8.0"},
+                    *({"v26.8.0": t} for t in (None, [], "v26.8.0", "v26.9.0-r2", "v26.08.0",
+                                                "v26.11.1", "v28.0.0", "v26.9.0\n", "0.2.0"))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                retirement_targets(bad, records)
+
+    def test_retired_sources_remain_verifiable_but_cannot_be_rebuilt_or_published(self):
+        node, target = "v26.15.0", "v26.15.1"
+        self.retirements.write_text(json.dumps({node: target}))
+        self.config.write_text(json.dumps({**FUTURE, "rebuilds": {node: 2}}))
+        rules = Policy(json.loads(self.config.read_bytes()), retirements={node: target})
+        for package in (node, node + "-r2"):
+            self.assertTrue(rules.allows_release(package, verify=True))
+            self.assertFalse(rules.allows_release(package))
+            self.call(self.publish + [package], error="approved package")
+        with self.assertRaisesRegex(ValueError, "increment"):
+            rules.check_transition(Policy(FUTURE))
+        self.assertTrue(rules.allows_release(target))
+        self.assertFalse(rules.allows_release(node + "-r3", verify=True))
+        with self.assertRaisesRegex(ValueError, "regression_version"):
+            Policy({**FUTURE, "regression_version": node}, retirements={node: target})
+        # An upstream index rollback must never turn retirement into a fresh build.
+        (self.work / "index").write_text(json.dumps([{"version": node, "files": ["src"]}]))
+        self.call(self.plan + ["--majors", "26"], error="tracked major")
+
+    def test_retirement_requires_both_sources_in_the_base_inventory(self):
+        self.retirements.write_text('{"v26.15.0":"v26.15.1"}')
+        previous = self.work / "previous.json"
+        previous.write_text(self.inventory.read_text())
+        cmd = [sys.executable, self.scripts / "node_policy.py", "transition", self.config, previous]
+        self.call(cmd)
+        self.retirements.write_text('{"v26.15.0":"v26.99.0"}')
+        self.inventory.write_text(json.dumps(self.originals | {
+            "node-v26.99.0": dict(self.originals["node-v26.15.1"], id=99)}))
+        self.call(cmd, error="previously recorded")
+        self.retirements.write_text('{"v26.15.0":"v26.15.1","v26.15.0":"v26.99.0"}')
+        self.call(cmd, error="duplicate key")
+        self.retirements.write_text("{}")
+        self.config.write_text(json.dumps({**FUTURE, "verify_only_majors": []}))
+        self.call(cmd, error="must remain verifiable")
 
     def test_revisions_apply_to_one_upstream_and_both_architectures(self):
         node = "v24.0.1"

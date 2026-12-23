@@ -7,7 +7,8 @@ import re
 import urllib.request
 
 from node_platform import dockerfile_pins
-from node_release_inventory import RELEASES, REPOSITORY
+from node_policy import policy
+from node_release_inventory import RELEASES, REPOSITORY, latest_packages
 
 DOCKERFILE = Path(__file__).resolve().parents[2] / "Dockerfile"
 ARCHES = ("x86_64", "aarch64")
@@ -63,17 +64,16 @@ def support_date(data, series, name):
 
 
 def platforms(repo):
-    """A recorded -rN supersedes the same source version only, never another patch."""
+    """Keep each source active until a reviewed retirement, even after a new patch."""
     image, revision = dockerfile_pins(DOCKERFILE)
     branch = ".".join(image.partition("@")[0].split(".")[:2])
     groups = {branch: {revision: ["builder"]}}
     if repo.casefold() == REPOSITORY:
-        current = {}
-        for tag in RELEASES:
-            if tag.startswith("node-"):
-                source, _, suffix = tag.partition("-r")
-                current[source] = max(current.get(source, (0, "")), (int(suffix or 1), tag))
-        for _, tag in sorted(current.values()):
+        retired = policy().retirements
+        for source, package in sorted(latest_packages(RELEASES).items()):
+            if source in retired:
+                continue
+            tag = "node-" + package
             record = RELEASES[tag]
             groups.setdefault(record["alpine"], {}).setdefault(record["musl"], []).append(tag)
     return branch, groups

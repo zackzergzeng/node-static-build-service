@@ -155,6 +155,9 @@ def package_checks(repo, now):
         checked = {tag for tag in releases if NODE_TAG.fullmatch(tag)}
         for tag in sorted(checked):
             yield asset_status(releases[tag], tag)
+        for source, target in sorted(rules.retirements.items()):
+            yield "", (f"node-{source} is retired from platform maintenance. "
+                       f"Migration target: node-{target}. Integrity checks continue for all revisions.")
         for tag in sorted(releases.keys() - HISTORY.keys()):
             if (tag in checked or SERVICE_TAG.fullmatch(tag)) and releases[tag].get("immutable") is True:
                 if tags is not None and tag not in tags:
@@ -166,10 +169,13 @@ def package_checks(repo, now):
     policy_date = None
     for major in rules.tracked:
         # Match select_version in node-common.sh, including its source requirement.
-        source = next((s for s in sources if rules.allows(s["version"]) and
+        source = next((s for s in sources if rules.allows(s["version"], verify=True) and
                        s["version"].startswith(f"v{major}.") and "src" in s.get("files", [])), None)
         if not source:
             yield "unknown", f"No stable Node.js {major} source found in the upstream index."
+            continue
+        if source["version"] in rules.retirements:
+            yield "unknown", f"The upstream index lists a retired source first for Node.js {major}."
             continue
         tag = "node-" + rules.target(source["version"])
         if tag in releases:

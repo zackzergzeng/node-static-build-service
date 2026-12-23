@@ -98,8 +98,8 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
   The uploader receives a public key when signing is enabled. It never
   executes the package. An isolated notifier handles the webhook.
   A failed verification or signing request stops publication.
-- A daily read-only job audits every published Node package on supported
-  lines, including the GitHub digests, signature proof, embedded key,
+- A daily read-only job audits published Node packages, including retired
+  sources and verification-only majors. It checks GitHub digests, signature proof, embedded key,
   checksum, manifest and archive provenance. Only the three original x64
   digests in `sign-node.py` predate archive provenance. They still require
   authenticated signatures. Review failed runs in Actions. An audit failure
@@ -122,6 +122,20 @@ before merging. Do not extend `BEFORE_LOCK` or `LEGACY_X64`.
 The six releases published before immutability was enabled still require
 identity checks. The three archive provenance exceptions remain limited
 to the original x64 digests.
+
+The [retirement map](.github/scripts/release-retirements.json) removes an
+older source and all its revisions from active Alpine and musl monitoring.
+Only a newer, previously registered source in the same major can replace
+it. Check the replacement's platform, both archives and all proofs before
+reviewing a retirement. Keep historical inventory records and revision
+approvals intact. Users must verify and deploy the replacement to receive
+the updated static libraries.
+
+For a locally unknown revision of a verifiable major, only the download
+verifier can consult the locked release's policy. The tag must resolve to
+the full workflow commit. The verifier reads JSON from that commit and
+binds each required GitHub attestation to the same commit on `main`.
+Planning, signing, publishing and daily audits use the checked-out policy.
 
 The optional inventory PR job receives only a digest from the read-only
 verifier. It checks out the trusted default branch commit, re-reads the

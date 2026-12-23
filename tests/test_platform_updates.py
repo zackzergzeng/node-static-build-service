@@ -15,6 +15,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import platform_security as security
+from node_policy import Policy
 spec = importlib.util.spec_from_file_location("report", SCRIPTS / "check-platform-updates.py")
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
@@ -109,6 +110,9 @@ class PlatformAlertTests(unittest.TestCase):
                         "node-v26.15.1": {"alpine": "3.25", "musl": "1.2.6-r7"},
                         "0.2.0": {}}
         self.enterContext(patch.object(security, "RELEASES", self.records))
+        self.rules = Policy({"tracked_majors": [22, 24, 26], "verify_only_majors": [],
+                             "regression_version": "v26.13.1"})
+        self.enterContext(patch.object(security, "policy", return_value=self.rules))
         self.lifecycle = {"latest_stable": "v3.26", "release_branches": [
             {"rel_branch": "v3.22", "eol_date": "2027-05-01",
              "repos": [{"name": "main"}, {"name": "community", "eol_date": "2025-11-01"}]},
@@ -170,6 +174,20 @@ class PlatformAlertTests(unittest.TestCase):
         self.assertEqual(self.findings(), [])
         self.records["node-v24.0.1"] = self.records["node-v26.15.0"]
         self.assertIn("node-v24.0.1", self.findings()[0][1])
+
+    def test_retirement_excludes_only_that_source_and_its_revisions(self):
+        self.records["node-v26.15.0-r2"] = self.records["node-v26.15.0"]
+        self.fixes["3.22"]["1.2.5-r14"] = ["CVE-2026-77777"]
+        self.assertIn("node-v26.15.0-r2", self.findings()[0][1])
+        self.rules.retirements["v26.15.0"] = "v26.15.1"
+        self.assertEqual(self.findings(), [])
+        self.records["node-v24.24.0"] = self.records["node-v26.15.0"]
+        self.fixes["3.25"]["1.2.6-r8"] = ["CVE-2026-88888"]
+        active, historical = self.findings()
+        self.assertIn("builder, node-v26.15.1", active[1])
+        self.assertIn("node-v24.24.0", historical[1])
+        self.assertNotIn("node-v26.15.0", historical[1])
+        self.assertIn("(builder)", self.findings("another/repository")[0][1])
 
     def test_unknown_cannot_hide_a_confirmed_alert_or_leak_untrusted_data(self):
         self.errors.add("3.25")

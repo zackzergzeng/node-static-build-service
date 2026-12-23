@@ -40,9 +40,9 @@ class SigningTests(unittest.TestCase):
         self.package(b"approved smoke-tested archive")
         self.release = signing.Release(REPO, VERSION, self.hash)
 
-    def package(self, data, arch="x64"):
+    def package(self, data, arch="x64", version=VERSION):
         self.hash = hashlib.sha256(data).hexdigest()
-        name = f"node-{VERSION}-linux-{arch}.tar.xz"
+        name = f"node-{version}-linux-{arch}.tar.xz"
         self.files[name] = data
         self.files[name + ".sha256"] = f"{self.hash}  {name}\n".encode()
         self.files[name + ".manifest.json"] = json.dumps({
@@ -183,9 +183,127 @@ class SigningTests(unittest.TestCase):
         with patch.object(sys, "argv", ["sign-node.py", "verify-all", current.archive.name]), \
                 patch.object(signing, "verify_download") as verify:
             signing.main()
-            verify.assert_called_once_with(signing.REPOSITORY, current.archive.absolute(), provenance=True)
+            verify.assert_called_once_with(signing.REPOSITORY, current.archive.absolute(), provenance=True, commit=None)
+        signing.gh.assert_not_called()
         with self.assertRaisesRegex(ValueError, "invalid Node version"):
             signing.Release(REPO, VERSION + "-r3", self.hash)
+
+    def test_retirement_warns_only_after_success_and_never_permits_signing(self):
+        rules = signing.policy.return_value
+        rules.retirements[VERSION] = "v24.25.0-r2"
+        rules.rebuilds[VERSION] = 2
+        for version in (VERSION, VERSION + "-r2"):
+            package = signing.Release(REPO, version, self.hash)
+            with self.assertRaisesRegex(ValueError, "verify-only"):
+                package.prepare()
+            with self.assertRaisesRegex(ValueError, "verify-only"):
+                package.publish(None)
+            with self.assertRaisesRegex(ValueError, "unapproved"):
+                signing.lookup(REPO, package.tag, "a" * 40)
+            with (patch.object(signing, "verify_download") as verify,
+                  contextlib.redirect_stderr(io.StringIO()) as warning):
+                verify.side_effect = ValueError("bad signature")
+                with self.assertRaisesRegex(ValueError, "bad signature"):
+                    signing.verify_archive(package.archive, provenance=True)
+                self.assertEqual(warning.getvalue(), "")
+                verify.side_effect = None
+                signing.verify_archive(package.archive, provenance=True)
+                self.assertIn(f"node-{VERSION} is retired", warning.getvalue())
+                self.assertIn("/releases/tag/node-v24.25.0-r2", warning.getvalue())
+        signing.gh.assert_not_called()
+
+    def test_only_a_recorded_newer_revision_triggers_a_same_source_migration(self):
+        signing.policy.return_value.rebuilds[VERSION] = 3
+        records = {f"node-{VERSION}": {}}
+        with (patch.object(signing, "RELEASES", records), patch.object(signing, "verify_download"),
+              contextlib.redirect_stderr(io.StringIO()) as warning):
+            signing.verify_archive(self.release.archive, provenance=True)
+            self.assertEqual(warning.getvalue(), "")
+            records[f"node-{VERSION}-r2"] = {}
+            signing.verify_archive(self.release.archive, provenance=True)
+            signing.verify_archive(Path(f"node-{VERSION}-r2-linux-arm64.tar.xz"), provenance=True)
+            signing.verify_archive(Path(f"node-{VERSION}-r3-linux-arm64.tar.xz"), provenance=True)
+            self.assertEqual(warning.getvalue().count("Migrate to"), 1)
+            self.assertIn(f"/releases/tag/node-{VERSION}-r2", warning.getvalue())
+        signing.gh.assert_not_called()
+
+    def test_new_revision_checks_the_locked_commit_and_both_proofs_without_changing_policy(self):
+        commit, version = "a" * 40, VERSION + "-r2"
+        tag = "node-" + version
+        data = {**json.loads(FIXTURE.read_bytes()), "rebuilds": {VERSION: 2}}
+        self.package(b"revised package", "arm64", version)
+        archive = Path(tag + "-linux-arm64.tar.xz")
+        for name, content in self.files.items():
+            if name.startswith(tag):
+                Path(name).write_bytes(content)
+        signature = Path(f"{archive}.asc")
+        signing.sign(archive, signature)
+        Path(f"{archive}.pub.asc").write_bytes(signing.verify_gpg(archive, signature))
+        Path(f"{signature}.sigstore.json").write_bytes(b"signature bundle")
+        self.approved[signing.sha256(signature)] = b"signature bundle"
+        self.approved[self.hash] = b'{"test": true}\n'
+        self.provenance.append({"bundle": {"test": True}})
+        release = dict(tag_name=tag, immutable=True, draft=False, prerelease=False,
+                       target_commitish=commit, published_at="2026-12-22T01:00:00Z")
+        reads = {
+            (f"repos/{REPO}/releases/tags/{tag}",): json.dumps(release),
+            (f"repos/{REPO}/commits/refs/tags/{tag}", "--jq", ".sha"): commit,
+            (f"repos/{REPO}/contents/.github/scripts/release-policy.json?ref={commit}",
+             "-H", "Accept: application/vnd.github.raw+json"): json.dumps(data),
+        }
+        proofs = []
+
+        def api(*args):
+            if args[:3] == ("api", "--hostname", "github.com"):
+                return reads[args[3:]]
+            if args[:2] == ("attestation", "verify"):
+                self.assertEqual(args[args.index("--source-digest") + 1], commit)
+                proofs.append(args[2].name)
+            return self.github(*args)
+
+        signing.gh.side_effect = api
+        with patch.object(signing, "REPOSITORY", REPO), patch.dict(os.environ, GITHUB_REPOSITORY="other/repo"):
+            for command in ("verify", "verify-all"):
+                with patch.object(sys, "argv", ["sign-node.py", command, str(archive)]):
+                    signing.main()
+            self.assertEqual(proofs, [signature.name, signature.name, archive.name])
+            self.provenance.clear()
+            with self.assertRaisesRegex(ValueError, "missing archive provenance"):
+                signing.verify_archive(archive, provenance=True)
+            Path(f"{signature}.sigstore.json").write_bytes(b"forged")
+            with self.assertRaisesRegex(ValueError, "untrusted attestation"):
+                signing.verify_archive(archive, provenance=False)
+        self.assertFalse(signing.policy().rebuilds)
+        with self.assertRaisesRegex(ValueError, "invalid Node version"):
+            signing.Release(REPO, version, self.hash)
+        self.assertFalse(self.uploads)
+
+    def test_revision_lookup_fails_closed_before_trusting_any_download(self):
+        tag, commit = f"node-{VERSION}-r2", "b" * 40
+        archive = Path(tag + "-linux-x64.tar.xz")
+        release = dict(tag_name=tag, immutable=True, draft=False, prerelease=False,
+                       target_commitish=commit, published_at="2026-12-22T01:00:00Z")
+        verify = self.enterContext(patch.object(signing, "verify_download"))
+        for version in ("v28.0.0-r2", "v24.01.0-r2", "v24.1.0-rc.1", VERSION + "-r1", VERSION + "-r02",
+                        VERSION + "-r10000", VERSION + "-r2-r3", VERSION + "-r0"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                signing.verify_archive(Path(f"node-{version}-linux-x64.tar.xz"), provenance=True)
+        signing.gh.assert_not_called()
+        for change in ({"tag_name": tag + "1"}, {"draft": True}, {"immutable": 1}, {"immutable": False},
+                       {"prerelease": True}, {"published_at": None}, {"target_commitish": "main"}):
+            signing.gh.side_effect = [json.dumps(release | change)]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                signing.verify_archive(archive, provenance=True)
+        wrong = {**json.loads(FIXTURE.read_bytes()), "rebuilds": {VERSION: 3}}
+        for responses in (["c" * 40], [commit, json.dumps(wrong)], [commit, FIXTURE.read_text()],
+                          [commit, '{"rebuilds":{},"rebuilds":{}}'], [commit, "invalid JSON"]):
+            signing.gh.side_effect = [json.dumps(release), *responses]
+            with self.subTest(responses=responses), self.assertRaises(ValueError):
+                signing.verify_archive(archive, provenance=True)
+        signing.gh.side_effect = subprocess.CalledProcessError(1, "gh")
+        with self.assertRaises(subprocess.CalledProcessError):
+            signing.verify_archive(archive, provenance=True)
+        verify.assert_not_called()
 
     def test_publish_retry_and_resume_from_signature(self):
         self.attest()
@@ -407,6 +525,7 @@ class SigningTests(unittest.TestCase):
         sign.assert_not_called()
 
     def test_audit_reports_failure_after_checking_later_pages_and_architectures(self):
+        signing.policy.return_value.retirements["v26.15.0"] = "v26.15.1"
         originals = {tag: item for tag, item in HISTORY.items() if item[0] in BEFORE_LOCK}
         self.enterContext(patch.dict(HISTORY, originals, clear=True))
         pages = [[{"draft": False, "prerelease": False, "tag_name": tag, "id": number, "immutable": False}]
@@ -419,6 +538,8 @@ class SigningTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "incomplete releases")):
             signing.audit(signing.REPOSITORY)
         self.assertEqual([c.args[-1] for c in check.call_args_list], ["x64", "arm64"] * 3)
+        self.assertEqual([c.args[-1] for c in check.call_args_list
+                          if c.args[1]["tag_name"] == "node-v26.15.0"], ["x64", "arm64"])
         summary = Path("summary").read_text()
         self.assertIn("Verified 5 packages. Failed 2.", summary)
         self.assertIn("node-v22.24.0 x64", summary)

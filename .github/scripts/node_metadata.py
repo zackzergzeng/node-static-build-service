@@ -13,7 +13,7 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def read_json(path):
+def parse_json(data):
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -22,7 +22,11 @@ def read_json(path):
             result[key] = value
         return result
 
-    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def read_json(path):
+    return parse_json(path.read_bytes())
 
 
 def manifest(name, digest):
