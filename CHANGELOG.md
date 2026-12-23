@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+This patch updates the build service. Rebuild your local builder image
+and update the host scripts together. Existing Node.js packages, signatures
+and checksums are unchanged.
+
+### Fixed
+
+- [Self-hosted publication](README.md#distributing-builds) stages files in a
+  draft and verifies the uploaded digests before publication. Single-host
+  builds keep the existing default. For one x64 and ARM64 release, set
+  `PUBLISH_ARCHES=all` on both hosts and upload in sequence.
+- [Release planning](README.md#signing-and-recovery) identifies failed runs
+  with retained build artifacts before recompiling. It links to the original
+  run and leaves unrelated versions and metadata repairs in the plan.
+- [Docker guidance](README.md#docker-requirements) now covers BuildKit and
+  the default seccomp profile. Compose uses the current specification.
+
+### Added
+
+- [Release health](README.md#release-health-alerts) reminds maintainers
+  after 24 hours and alerts after 48 hours if a locked release still needs
+  registration. The verified inventory patch remains available.
+- Both download guides flag the end of platform maintenance for this project's
+  `v26.15.0` packages. Verify and deploy
+  [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1).
+
 ## [0.3.0] - 2026-12-23
 
 This release updates the build service and download verifier. Upgrade from

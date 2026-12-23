@@ -1,7 +1,5 @@
-# From this directory:
-#   docker compose up -d --build
-#   # Compose 1.x: docker-compose up -d --build
-version: "2.4"
+# Use Docker Compose with BuildKit and the default seccomp profile.
+# docker compose up -d --build
 services:
   node-static-build:
     build:
@@ -16,9 +14,6 @@ services:
     image: node-static-build-service
     container_name: node-static-build
     restart: always
-    # Docker < 20.10 running Alpine 3.14+ may need this; see the README.
-    # security_opt:
-    #   - seccomp=unconfined
     environment:
       NODE_MAJOR: "24"
       # Optional custom build. Copy dependencies.example.json to
