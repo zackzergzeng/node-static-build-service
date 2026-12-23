@@ -291,6 +291,40 @@ sed -n 's/^releases=//p' "$tmp/plan" | jq -e --arg v "$other" '
 ' >/dev/null
 echo "ok  a mixed plan builds only the new version and repairs the partial release independently"
 
+# Recovery metadata never flows into the publish/sign matrix. A failed
+# release is deferred while unrelated repairs and existing errors survive.
+mkdir "$tmp/prior"
+cat > "$tmp/prior/gh" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+[[ "$1 $2 $3" == 'api --paginate --slurp' ]]
+sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+case "$4" in
+  repos/example/builds/actions/workflows/build-node.yml/runs\?*)
+    jq -cn --arg sha "$sha" '[{workflow_runs:[{id:12,head_sha:$sha,head_branch:"main",
+      status:"completed",conclusion:"failure",event:"schedule",path:".github/workflows/build-node.yml",
+      head_repository:{full_name:"example/builds"},repository:{full_name:"example/builds"}}]}]' ;;
+  repos/example/builds/actions/runs/12/jobs\?*)
+    jq -cn --arg sha "$sha" '[{jobs:[{name:"Compile v26.0.0 (x64)",conclusion:"success"},
+      {name:"Release v26.0.0 (x64) / publish",conclusion:"failure"}]
+      | map(. + {run_id:12,head_sha:$sha,run_attempt:1})}]' ;;
+  repos/example/builds/actions/runs/12/artifacts\?*)
+    jq -cn --arg sha "$sha" '[{artifacts:[{name:"node-v26.0.0-linux-x64",expired:false,size_in_bytes:3,
+      expires_at:"2099-01-01T00:00:00Z",workflow_run:{id:12,head_sha:$sha,head_branch:"main",
+      repository_id:1,head_repository_id:1}}]}]' ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x "$tmp/prior/gh"
+PATH="$tmp/prior:$PATH" CHECK_RECOVERY=true GITHUB_RUN_ID=13 GITHUB_STEP_SUMMARY="$tmp/summary" \
+  run_decide > "$tmp/plan.log" 2>&1
+grep -Fxq 'versions=[]' "$tmp/plan"
+grep -Fxq "finalize=[\"$other\"]" "$tmp/plan"
+grep -Fxq "releases=[{\"version\":\"$other\",\"arch\":\"x64\",\"repair\":true}]" "$tmp/plan"
+grep -Fq 'v26.0.0 x64","v26.0.0 arm64"]' "$tmp/plan"
+grep -Fq 'gh run rerun 12 --failed --repo example/builds' "$tmp/summary"
+echo "ok  failed releases with retained builds leave the matrix and preserve unrelated repairs"
+
 # A bad x64 checksum or a failed release lookup must leave the other
 # architecture and the completely unrelated major in the matrix.
 cp "$files/$archive.sha256" "$tmp/valid-sha"

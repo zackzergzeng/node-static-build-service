@@ -16,6 +16,8 @@ from platform_security import platform_checks
 BUILD = "build-node.yml"
 INDEX = "https://nodejs.org/dist/index.json"
 MAX_INTERVAL = timedelta(hours=36)
+REGISTRATION_REMINDER = timedelta(hours=24)
+REGISTRATION_DEADLINE = timedelta(hours=48)
 SUFFIXES = ("", ".sha256", ".manifest.json", ".asc", ".pub.asc", ".asc.sigstore.json")
 ALERTS = {
     "build": "A release build did not succeed",
@@ -24,6 +26,7 @@ ALERTS = {
     "assets": "A public package is incomplete",
     "history": "A recorded release or tag is missing or has changed",
     "lock": "A new public release is still mutable",
+    "registration": "A locked release has been missing from the inventory for at least 48 hours",
     "alpine": "An Alpine repository used by the builder or a shipped runtime is out of support",
     "musl": "A build or published runtime predates an Alpine musl security fix",
 }
@@ -58,6 +61,14 @@ def timestamp(value):
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def release_run(run):
+    # An exact version dispatch produces test artifacts only.
+    return run["head_branch"] == "main" and (
+        run["event"] in ("schedule", "push") or
+        (run["event"] == "workflow_dispatch" and
+         re.fullmatch(r"Build static Node\.js \((all|[0-9]+)\)", run["display_title"]) is not None))
+
+
 def build_checks(repo, now):
     endpoint = f"actions/workflows/{BUILD}"
     if get(repo, endpoint)["state"] != "active":
@@ -78,12 +89,7 @@ def build_checks(repo, now):
 
     completed = []
     for run in runs.values():
-        if run["head_branch"] != "main":
-            continue
-        # A dispatch with an exact Node version creates test artifacts only.
-        if run["event"] in ("schedule", "push") or (
-                run["event"] == "workflow_dispatch" and
-                re.fullmatch(r"Build static Node\.js \((all|[0-9]+)\)", run["display_title"])):
+        if release_run(run):
             if run["status"] == "completed":
                 completed.append(run)
             else:
@@ -136,11 +142,34 @@ def policy_changed(directory=Path(__file__).resolve().parent):
     return datetime.fromtimestamp(int(stamp), timezone.utc).date()
 
 
+def registration_checks(tag, release, now):
+    """Keep preparing the patch even after a registration becomes overdue."""
+    try:
+        age = now - timestamp(release["published_at"])
+        if age < timedelta(0):
+            raise ValueError("future publication time")
+    except (KeyError, TypeError, ValueError):
+        yield "unknown", f"Cannot confirm the publication time for {tag} before registration."
+        return
+    yield "inventory", f"{tag} is locked and awaiting registration. See the inventory job."
+    if age >= REGISTRATION_REMINDER:
+        overdue = age >= REGISTRATION_DEADLINE
+        action = "Review and merge the verified inventory PR or apply the release-inventory patch through a PR."
+        yield ("registration" if overdue else "reminder",
+               f"{tag} has been unregistered for {age // timedelta(hours=1)} hours (alert at 48 hours). {action}")
+
+
 def package_checks(repo, now):
     rules = policy()
     items = listed_releases(get(repo, "releases?per_page=100", pages=True))
-    releases = {item["tag_name"]: item for item in items if
-                item["draft"] is False and item["prerelease"] is False and item["published_at"]}
+    releases = {}
+    for item in items:
+        if item["draft"] or item["prerelease"]:
+            continue
+        if not item.get("published_at"):
+            yield "unknown", "GitHub did not report a publication time for a stable release."
+            continue
+        releases[item["tag_name"]] = item
     checked = set()
     if repo.casefold() == REPOSITORY:
         try:
@@ -163,7 +192,7 @@ def package_checks(repo, now):
                 if tags is not None and tag not in tags:
                     yield "unknown", f"Cannot confirm the tag for {tag} before registration."
                 elif tags is not None:
-                    yield "inventory", f"{tag} is locked and awaiting registration. See the inventory job."
+                    yield from registration_checks(tag, releases[tag], now)
 
     sources = index()
     policy_date = None
@@ -207,6 +236,8 @@ def report(repo, now):
                 statuses.add(code)
                 if code in ALERTS or code == "unknown":
                     print("::error::" + message)
+                elif code == "reminder":
+                    print("::warning::" + message)
                 title = "Alert" if code in ALERTS else (code.capitalize() or "Info")
                 lines.append(f"- **{title}** {message}")
         except READ_ERRORS as error:
@@ -226,7 +257,7 @@ def report(repo, now):
     elif "unknown" in statuses:
         result = "unknown"
     else:
-        result = "pending" if "pending" in statuses else "healthy"
+        result = "pending" if statuses & {"pending", "reminder"} else "healthy"
     if path := os.getenv("GITHUB_OUTPUT"):
         with Path(path).open("a") as output:
             print(f"health={result}", file=output)

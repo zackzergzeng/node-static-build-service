@@ -619,7 +619,7 @@ if (set(sign_doc["on"]) != {"workflow_call", "workflow_dispatch"} or
         "github.event.repository.private == false" not in sign_job["if"] or
         "github.ref == 'refs/heads/main'" not in sign_job["if"]):
     raise SystemExit("signing workflow must be isolated and limited to public main")
-if jobs["plan"]["permissions"] != {"contents": "read"}:
+if jobs["plan"]["permissions"] != {"contents": "read", "actions": "read"}:
     raise SystemExit("plan is not read-only")
 finalize = jobs["finalize"]
 if (finalize["permissions"] != {"contents": "write", "attestations": "read"} or

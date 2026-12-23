@@ -67,6 +67,7 @@ jobs:
           python3 -B tests/test_native_gate.py
           python3 -B tests/test_timings.py
           python3 -B tests/test_release_health.py
+          python3 -B tests/test_release_recovery.py
           python3 -B tests/test_release_inventory_update.py
           python3 -B tests/test_signing.py
 
