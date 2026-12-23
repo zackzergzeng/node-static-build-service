@@ -13,7 +13,9 @@
 | [v24.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v24.24.0) · [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1) · [v22.24.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v22.24.0) | `x86_64` 选 `linux-x64`，`aarch64` 选 `linux-arm64` | 下载同一版本和架构的六个文件，在可信的构建服务源码目录运行 [`verify-all`](#校验下载)。缺文件、缺证明或校验失败时请停止。 |
 
 上表是版本示例。请先看[全部发布记录](https://github.com/zackzergzeng/node-static-build-service/releases)中有没有更新或安全修订。
-GitHub 的 **Latest** 指向构建服务自身。带 `-rN` 的修订包请使用[新版验签工具](#校验下载)。
+GitHub 的 **Latest** 指向构建服务自身。带 `-rN` 的修订包请使用
+[构建服务 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0)
+或更高版本中的[验签工具](#校验下载)。
 v26.15.1 的两个架构均提供压缩包和 OpenPGP 签名的 GitHub 证明。
 [三个首发 x64 压缩包](#校验下载)以固定摘要代替归档构建证明，仍须通过签名和签名身份验证。
 
@@ -352,7 +354,7 @@ manifest 和启用签名后验证通过的分离签名。x64 和 arm64 构建机
 npm 目录，再补传缺少的文件。无法取得摘要、包结构不完整或已有元数据冲突时，
 任务会报错，并保留原有资产。同名远端包与本地包内容不同时，自托管上传会保留两边的文件并返回失败。
 
-这些标签有意与项目自身的版本标签（例如 `0.2.0`）分开。创建时带
+这些标签有意与项目自身的版本标签（例如 `0.3.0`）分开。创建时带
 `--latest=false`，避免 Node 产物变成仓库的 "Latest" Release。
 
 不设置 `PUBLISH_GITHUB_REPO` 时，产物只留在 `$DATA_DIR/output`。
@@ -373,8 +375,10 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 ### 校验下载
 
 Linux AArch64 选 `arm64`，Linux x86-64 选 `x64`。下载同一版本、同一架构的
-压缩包及配套文件，共 **6 个文件**。请使用已审阅的 `main` 源码，以获得最新迁移提示
-和修订包支持。构建服务 `0.2.0` 的原版脚本也能验证下面这个无后缀的示例包。
+压缩包及配套文件，共 **6 个文件**。请完整解压
+[构建服务 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0)
+或更高版本的可信源码包，保留隐藏目录 `.github`。验签工具使用该副本中的退役记录。
+如需最新迁移提示，请使用已审阅的 `main` 源码。
 请在源码根目录执行下面的命令。需要 Python 3.11+、GnuPG 2.4 和支持
 `gh attestation verify` 的新版 GitHub CLI。
 
@@ -411,7 +415,8 @@ Node.js 官方源码的签名由构建阶段另行验证。
 做同样的核对。无法访问 GitHub 或任何检查失败时请停止。这个查询不能添加主版本、
 授权签发或修改本地策略。
 
-已经下载的 `0.2.0` 不会自动更新。优先使用包含上述改动并经审阅的新版源码。
+原版 `0.2.0` 脚本可以验证上面无后缀的示例包，但不支持查询新修订。
+请将整套源码升级至 `0.3.0` 或更高版本。
 如果必须保留旧脚本，请单独复制一份 `0.2.0`，只把其中的
 `.github/scripts/release-policy.json` 换成你已独立审核的发布提交中的同名文件，
 再在副本中运行 `verify-all`。旧脚本无法核对证明是否来自指定提交，也不会提示退役。
@@ -554,7 +559,7 @@ GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scri
 
 **不要**用仓库的 "Latest" Release 或
 `/repos/{owner}/{repo}/releases/latest` 来下载这些二进制。"Latest" 留给
-像 `0.2.0` 这样的项目版本。
+像 `0.3.0` 这样的项目版本。
 
 下载已知的 Node 版本：
 
