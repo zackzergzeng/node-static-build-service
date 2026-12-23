@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+This release updates the build service and download verifier. Upgrade from
+`0.2.0` with the full source archive so the verifier can load its policy,
+inventory and retirement records. Existing Node.js archives and signatures
+are unchanged.
+
 ### Added
 
 - [Release health](https://github.com/zackzergzeng/node-static-build-service/pull/17)
@@ -16,17 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   detect missing or replaced releases, moved tags and missing historical
   assets. After publication the finalizer reads back the same release by
   ID to confirm GitHub has locked it.
-- Release health reports expired Alpine support and missing musl security
-  fixes for the builder and recorded Node packages. It prepares an append-only
-  inventory update for newly locked releases, with optional PR creation.
-- Reviewed retirements keep historical packages verifiable and direct users
-  to a registered replacement. Migrate from `v26.15.0` to `v26.15.1`.
+- [Platform checks](https://github.com/zackzergzeng/node-static-build-service/pull/20)
+  report expired Alpine support and missing musl security fixes for the
+  builder and maintained Node packages. Release health prepares an
+  append-only inventory update for newly locked releases and can open a PR.
+- [Reviewed retirements](https://github.com/zackzergzeng/node-static-build-service/pull/21)
+  keep historical packages verifiable and direct users to a registered
+  replacement. Users of `v26.15.0` should verify and deploy
+  [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1).
 
 ### Changed
 
 - CI verifies the ShellCheck 0.12.0 archive by SHA-256 and runs Hadolint
   2.15.1 from a digest-pinned image.
-- The English and Chinese download examples now use
+- The [English and Chinese download examples](https://github.com/zackzergzeng/node-static-build-service/pull/19) now use
   [Node.js v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1).
   Both Linux architectures have archive and signature attestations.
 
@@ -35,8 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Draft discovery](https://github.com/zackzergzeng/node-static-build-service/pull/16)
   retries read-only lookups when GitHub takes time to list a newly created
   draft. The publisher creates the draft only once.
-- The download verifier can authenticate a newer `-rN` revision using the
-  policy at its locked release commit and commit-bound attestations.
+- When a package revision exceeds the local policy, `verify` and `verify-all`
+  check the locked release's tag and the policy at that commit. Each required
+  attestation must identify the same commit. The local signing policy stays
+  unchanged.
 
 ## [0.2.0] - 2026-12-17
 

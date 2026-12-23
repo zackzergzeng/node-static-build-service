@@ -14,7 +14,8 @@ CPU and kernel before deployment. The bundled npm and npx are scripts requiring
 
 These are example tags. Check [all releases](https://github.com/zackzergzeng/node-static-build-service/releases)
 for newer builds and security updates. GitHub's **Latest** identifies the build service.
-For `-rN` packages, use the [updated verifier](#verifying-a-download).
+For `-rN` packages, use the [download verifier](#verifying-a-download)
+included in [build service 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0) or later.
 Both v26.15.1 architectures have GitHub attestations for the archive
 and its OpenPGP signature. The
 [three original x64 archives](#verifying-a-download) use pinned archive digests
@@ -425,7 +426,7 @@ fails and preserves the existing assets. A self-hosted upload also fails if
 a remote archive with the same name has different bytes. Both copies are kept.
 
 These tags are deliberately separate from the project's own semver tags such
-as `0.2.0`. Releases are created with `--latest=false` so a Node build does
+as `0.3.0`. Releases are created with `--latest=false` so a Node build does
 not become the repository's "Latest" release.
 
 Without `PUBLISH_GITHUB_REPO`, artifacts stay under `$DATA_DIR/output`. A failed publish sends a webhook notification when
@@ -449,9 +450,11 @@ also record the Alpine and OpenSSL versions.
 ### Verifying a download
 
 Choose `arm64` for Linux AArch64 or `x64` for Linux x86-64. Download **all six
-files** for the same version and architecture. Use a reviewed checkout of
-`main` to get current migration advice and support for new package revisions.
-The original build service `0.2.0` verifier can check the unsuffixed example below.
+files** for the same version and architecture. Extract the full source archive
+from [build service 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0)
+or a later trusted release, including the hidden `.github` directory. The
+verifier uses the retirement records in that copy. For the latest migration
+advice, use a reviewed checkout of `main`.
 Run the following from the repository root with Python 3.11+,
 GnuPG 2.4 and a current GitHub CLI with `gh attestation verify`.
 
@@ -497,9 +500,10 @@ proof and, for `verify-all`, the archive proof must identify that same commit.
 If GitHub is unavailable or any check fails, stop. The lookup cannot add a
 major, authorize signing or change files in your checkout.
 
-Already downloaded `0.2.0` copies cannot do this lookup. Use a reviewed
-checkout containing this change. If you must keep the old verifier, use a
-disposable copy of `0.2.0` and replace only `.github/scripts/release-policy.json`
+The `0.2.0` verifier can check the unsuffixed example above but cannot do
+this lookup. Upgrade the full source tree to `0.3.0` or later. If you must
+keep the old verifier, use a disposable copy of `0.2.0` and replace only
+`.github/scripts/release-policy.json`
 with the file from the independently reviewed release commit. Run `verify-all`
 there. That older tool cannot check the proofs against a specific commit
 or warn about retirements. Never use policy files supplied with a download.
@@ -681,7 +685,7 @@ summary or the artifact. Delete the variable to return to artifact-only mode.
 
 Do **not** use the repository's "Latest" release or
 `/repos/{owner}/{repo}/releases/latest` for these binaries. That pointer is
-kept for project releases such as `0.2.0`.
+kept for project releases such as `0.3.0`.
 
 Download a known Node version:
 
