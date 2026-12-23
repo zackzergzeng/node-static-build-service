@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -244,6 +244,40 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release_tags(bad)
 
+    def test_registration_clock_covers_locked_service_and_node_releases(self):
+        output = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outputs"
+        self.enterContext(patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=""))
+        self.enterContext(patch.object(health, "build_checks", return_value=[]))
+        self.enterContext(patch.object(health, "platform_checks", return_value=[]))
+        self.enterContext(patch.object(health, "index", return_value=[]))
+        self.enterContext(patch.object(health, "policy", return_value=Mock(tracked=[], retirements={})))
+
+        def check(tag, age, result, *, registered=False):
+            stamp = (NOW - timedelta(seconds=age)).strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(age, int) else age
+            item = dict(release(tag), immutable=True, published_at=stamp)
+            tags = [{"name": t, "commit": {"sha": sha}} for t, sha in (self.tags | {tag: "e" * 40}).items()]
+            pages = [[*self.public.values()], [item]]
+            output.write_text("")
+            with (patch.object(health, "get", side_effect=[pages, [tags]]),
+                  patch.dict(HISTORY, {tag: (item["id"], "e" * 40)} if registered else {}),
+                  redirect_stdout(io.StringIO()) as log):
+                self.assertEqual(health.report(REPOSITORY, NOW), int(result not in ("healthy", "pending")))
+            inventory = "" if registered or result == "unknown" else "inventory=true\n"
+            self.assertEqual(output.read_text(), f"health={result}\n{inventory}")
+            self.assertEqual("::warning::" in log.getvalue(), result == "pending")
+            self.assertEqual("::error::" in log.getvalue(), result.startswith("alert-") or result == "unknown")
+            return log.getvalue()
+
+        for tag in ("0.99.12", "node-v26.99.12-r2"):
+            check(tag, 86400 - 1, "healthy")
+            self.assertIn(f"{tag} has been unregistered for 24 hours", check(tag, 86400, "pending"))
+            check(tag, 2 * 86400 - 1, "pending")
+            self.assertIn("release-inventory patch", check(tag, 2 * 86400, "alert-registration"))
+            check(tag, 10 * 86400, "alert-registration")
+            check(tag, 10 * 86400, "healthy", registered=True)
+            for stamp in (None, "bad", -1):
+                check(tag, stamp, "unknown")
+
     def test_history_survives_a_new_patch_and_an_unreadable_api_cannot_clear_an_issue(self):
         source = {"version": "v26.99.0", "files": ["src"], "date": "2026-12-17"}
         tag = "node-" + source["version"]
@@ -308,6 +342,7 @@ class IssueTests(unittest.TestCase):
         issue.sync(REPO, "alert-lag", 3)
         issue.sync(REPO, "alert-alpine-musl", 3)
         issue.sync(REPO, "alert-history-lock", 3)
+        issue.sync(REPO, "alert-registration", 3)
         for bad in ("unknown", "pending", "", "alert-bogus"):
             with self.assertRaises(ValueError):
                 issue.sync(REPO, bad, 4)

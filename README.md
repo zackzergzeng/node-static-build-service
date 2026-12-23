@@ -641,6 +641,11 @@ workflow** on `main`. The run summary links to the relevant build and releases.
   requires investigation. The check raises an alert if a new stable release
   is still mutable at least two minutes after publication. An unreadable
   lock state keeps any open incident active.
+- A locked Node or project release awaiting registration gets a reminder
+  at the first check after 24 hours and an alert at 48 hours, measured
+  from publication. The reminder keeps an open incident active. An alert
+  fails the check and uses the existing optional issue. The inventory job
+  still prepares the verified patch. Merge it through a reviewed PR.
 - An expired Alpine repository or a missing musl security fix raises an
   alert. The builder needs both `main` and `community`. For shipped static
   runtimes the check uses `main` and the musl fixes for the recorded Alpine
@@ -746,6 +751,24 @@ Inspect the draft and preserve the original evidence before any manual cleanup.
 With release immutability enabled, publication locks the tag and assets.
 Use a reviewed package revision (e.g. `-r2`) for corrections. Existing
 releases published before the setting changed remain mutable.
+
+Before recompiling a missing package on `main`, the planner checks recent
+failed release runs of this workflow, starting eight UTC days back. It reads
+job and artifact metadata only. A failed publish, signing, provenance or
+finalization step with retained builds defers that version. Other versions
+and metadata repairs continue. If only some artifacts remain, inspect the
+original records before retrying. The run reports excluded targets as failures.
+
+1. Open **Plan pinned versions** in the run summary. Check the linked
+   original run, build commit, SHA-256 values, draft and artifact expiry.
+2. If the release is already public, verify its ID, lock and audit. Otherwise,
+   use **Re-run failed jobs** on the original run while its artifacts remain
+   available (normally seven days). The summary includes a CLI command.
+3. If Actions metadata is unavailable, retry planning. If a fresh build
+   is necessary after review, use **Build static Node.js → Run workflow**
+   on `main`, select the affected major, leave `node_version` empty and
+   enable `rebuild_after_review`. This skips only the recovery preflight.
+   All checks on draft ownership, signatures and provenance still apply.
 
 Every daily check audits all published packages for the supported majors.
 An independent read-only job checks GitHub digests and runs the equivalent

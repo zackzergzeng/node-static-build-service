@@ -96,6 +96,11 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
   recover checksums from verified remote bytes, but only a matching tested
   artifact can automatically request signing. For manual recovery use the
   original build summary or other independently verified build records.
+- Release planning uses `actions: read` to find retained artifacts of failed
+  release attempts on `main`. It can only remove work from the build matrix.
+  It never imports artifacts, logs or signing approvals from another run.
+  Review the original commit before retrying failed jobs. A manual
+  `rebuild_after_review` dispatch still has to pass all publication checks.
 - Run `bash release.sh` on a trusted Linux host with a dedicated data
   directory and image. Only use `--existing` with your own trusted outputs.
   The host snapshots the archive, verifies it offline, and pins its digest
