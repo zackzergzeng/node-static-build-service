@@ -59,6 +59,11 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
   host. The scheduled builder rejects them and persists only build settings.
   Protect access to Docker itself. Anyone who can inspect a running
   credentialed container may be able to read its environment.
+- For self-hosted publication, trust all writers of the target repository.
+  The first host records verified digests in the draft notes. These notes
+  are editable until publication and do not authenticate a remote signer.
+  Each host verifies its own optional signature, and consumers should verify
+  the archive with the expected key for their architecture.
 - Keep the cached keyring (`KEYRING_MAX_AGE_DAYS`, default 7) fresh enough
   that rotated Node.js release keys are picked up.
 - Do not run the container with `--privileged` or a mounted `docker.sock`.

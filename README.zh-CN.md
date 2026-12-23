@@ -337,6 +337,7 @@ NODE_VERSION=v24.24.0 bash release.sh --existing
 | `BUILDER_IMAGE` | 本地镜像，默认 `node-static-build-service`。同一次运行固定使用同一镜像 ID。 |
 | `GNUPGHOME` / `SIGN_KEY_ID` | [专用密钥目录与签名指纹](#自托管构建的可选签名)，目录须放在 `DATA_DIR` 之外。 |
 | `PUBLISH_GITHUB_REPO` | 设为自己的 `owner/repo` 后启用上传。 |
+| `PUBLISH_ARCHES` | 默认 `current` 只发本机架构。两台主机都设为 `all` 时，x64 和 arm64 共用一个 Release。 |
 | `GH_TOKEN` | 仅授予目标仓库 **Contents: Read and write** 权限的细粒度令牌，也支持 `GITHUB_TOKEN`。 |
 | `NOTIFY_WEBHOOK` | 接收开始、完成与失败通知的私密 URL。 |
 | `NOTIFY_FORMAT` / `NOTIFY_HOST` | 通知格式可选 `plain`（默认）、`wecom`、`dingtalk`、`feishu`，显示名默认用宿主机名。 |
@@ -346,16 +347,26 @@ NODE_VERSION=v24.24.0 bash release.sh --existing
 仅上传容器接收 GitHub 令牌和验签所需的公钥。通知由独立容器发送。
 定制包和未通过源码验签的包不能通过此入口发布。
 
-脚本按需创建 `node-v<version>` Release，上传压缩包、SHA-256 校验文件、完整包
-manifest 和启用签名后验证通过的分离签名。x64 和 arm64 构建机可将各自的包追加到同一个 Release。
+新建 `node-v<version>` 时，上传端将目标仓库默认分支的当前提交固定为标签目标，
+先向草稿上传压缩包、SHA-256 校验文件、完整包 manifest 和可选分离签名，
+逐一核对 GitHub 返回的文件摘要后再公开。支持开启不可变发布的仓库。
 
-发布中断后重跑，脚本会核对 GitHub 记录的压缩包 SHA-256 与已有校验文件、manifest。
-如果包已上传但附属文件缺失，脚本会先确认该摘要对应的压缩包包含完整的 Node 和
-npm 目录，再补传缺少的文件。无法取得摘要、包结构不完整或已有元数据冲突时，
-任务会报错，并保留原有资产。同名远端包与本地包内容不同时，自托管上传会保留两边的文件并返回失败。
+**双架构发布**时，两台主机使用相同的目标仓库、Node 版本、镜像配置和签名开关。
+按上表设置凭据，先在一台主机上运行，再在另一台运行，架构顺序不限。
 
-这些标签有意与项目自身的版本标签（例如 `0.3.0`）分开。创建时带
-`--latest=false`，避免 Node 产物变成仓库的 "Latest" Release。
+```sh
+NODE_VERSION=v24.24.0 PUBLISH_ARCHES=all bash release.sh
+# 如果中断，在出错的主机上复用原文件重试
+NODE_VERSION=v24.24.0 PUBLISH_ARCHES=all bash release.sh --existing
+```
+
+第一台主机把已验收文件的摘要写入草稿中的隐藏注释。请保留草稿原样，
+第二台会核对这批文件和本机文件后再公开。两台主机各自在本地验签，无须共享私钥。
+请仅给可信人员仓库写权限，并按顺序上传，避免同时创建草稿。
+重跑会跳过内容相同的文件，遇到内容冲突、无关草稿、已有标签或多余附件时停止并保留现场。
+锁定后无法再追加另一种架构。旧的可变 Release 仍可按原有流程补齐元数据。
+
+Node 标签与项目自身的版本标签（例如 `0.3.0`）分开，发布时保留仓库的 Latest 指向。
 
 不设置 `PUBLISH_GITHUB_REPO` 时，产物只留在 `$DATA_DIR/output`。
 发布失败会走现有的 webhook 通知（如果配置了 `NOTIFY_WEBHOOK`），并且不会

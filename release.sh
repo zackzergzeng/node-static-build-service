@@ -6,6 +6,7 @@ case "${1:-}" in
   -h|--help)
     echo "Usage: [NODE_VERSION=vX.Y.Z] bash release.sh [--existing]"
     echo "Default: build then verify. SIGN_KEY_ID enables signing. PUBLISH_GITHUB_REPO enables upload."
+    echo "PUBLISH_ARCHES=current (default) publishes one architecture. Set all on both hosts to share a draft."
     exit ;;
   --existing) [[ -n "${NODE_VERSION:-}" ]] || die "--existing requires NODE_VERSION" ;;
   "") ;;
@@ -25,6 +26,10 @@ if [[ -n "${SIGN_KEY_ID:-}" ]]; then
     die "the keyring must be outside the build volume"
 fi
 if [[ -n "${PUBLISH_GITHUB_REPO:-}" ]]; then
+  case "${PUBLISH_ARCHES:-current}" in
+    current|all) ;;
+    *) die "PUBLISH_ARCHES must be current or all" ;;
+  esac
   export GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:?set GH_TOKEN for publishing}}"
 fi
 case "$(uname -m)" in
@@ -103,6 +108,7 @@ if [[ -n "${SIGN_KEY_ID:-}" ]]; then
 fi
 if [[ -n "${PUBLISH_GITHUB_REPO:-}" ]]; then
   step=publish
-  "${isolated[@]}" -e PUBLISH_GITHUB_REPO -e GH_TOKEN -e SIGN_KEY_ID "$image" node-deliver.sh publish
+  "${isolated[@]}" -e PUBLISH_GITHUB_REPO -e PUBLISH_ARCHES="${PUBLISH_ARCHES:-current}" \
+    -e GH_TOKEN -e SIGN_KEY_ID "$image" node-deliver.sh publish
 fi
 notify "completed through $step (SHA-256 $EXPECTED_SHA256)"
