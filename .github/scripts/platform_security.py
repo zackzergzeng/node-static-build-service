@@ -1,9 +1,12 @@
 """Read-only Alpine lifecycle and musl security checks for the builder and shipped runtimes."""
 from datetime import date
 from http.client import HTTPException
+import gzip
+import io
 import json
 from pathlib import Path
 import re
+import tarfile
 import urllib.request
 
 from node_platform import dockerfile_pins
@@ -23,6 +26,25 @@ def fetch(url):
     if len(data) > LIMIT:
         raise ValueError("upstream response too large")
     return data
+
+
+def apk_records(data):
+    # Only read index text. The Docker build independently checks APK signatures.
+    # APK indexes concatenate a gzip signature block and a gzip data block.
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+        payload = stream.read(LIMIT + 1)
+    if len(payload) > LIMIT:
+        raise ValueError("expanded APK index too large")
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
+        for item in archive:
+            if not item.isfile() or item.size > LIMIT:
+                raise ValueError("unexpected APK index member")
+            if item.name == "APKINDEX":
+                records = archive.extractfile(item).read().decode().split("\n\n")
+                break
+        else:
+            raise ValueError("missing APKINDEX")
+    return records
 
 
 def version_key(value):
