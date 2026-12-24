@@ -114,6 +114,11 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
   digests in `sign-node.py` predate archive provenance. They still require
   authenticated signatures. Review failed runs in Actions. An audit failure
   never approves new bytes for signing.
+- The [dependency review](README.md#dependency-review) reads authenticated
+  archives without executing them. It checks public advisories with read-only
+  permissions. Treat range matches, missing metadata and unindexed Node notices
+  as leads for manual review. The job cannot sign, publish or close alerts.
+  Use the private reporting channel above for undisclosed findings.
 - Protect write access to `main` and manual workflow dispatch. Anyone who can
   change the trusted workflow or approve a different archive digest can
   affect which packages receive a signature. Treat an absent signature,

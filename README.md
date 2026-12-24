@@ -447,7 +447,7 @@ cannot receive another architecture later. Older mutable releases retain
 their existing metadata repair path.
 
 These tags are deliberately separate from the project's own semver tags such
-as `0.3.1`. Node builds preserve the repository's "Latest" release.
+as `0.4.0`. Node builds preserve the repository's "Latest" release.
 
 Without `PUBLISH_GITHUB_REPO`, artifacts stay under `$DATA_DIR/output`. A failed publish sends a webhook notification when
 `NOTIFY_WEBHOOK` is set and leaves local artifacts in place.
@@ -471,8 +471,8 @@ also record the Alpine and OpenSSL versions.
 
 Choose `arm64` for Linux AArch64 or `x64` for Linux x86-64. Download **all six
 files** for the same version and architecture. Extract the full source archive
-from [build service 0.3.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.1)
-or a later trusted release, including the hidden `.github` directory. The
+from a trusted release such as [build service 0.4.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.4.0),
+including the hidden `.github` directory. The
 verifier uses the retirement records in that copy. For the latest migration
 advice, use a reviewed checkout of `main`.
 Run the following from the repository root with Python 3.11+,
@@ -627,6 +627,45 @@ serializes uploads to the same tag. Each tested package has independent
 signing and provenance jobs. Private repositories skip lookup, compilation
 and publishing.
 
+### Dependency review
+
+Open **Actions → Build static Node.js** and choose a completed daily run
+on `main`. Read **Review public dependency advisories** in the summary.
+Download `dependency-review-<attempt>` within seven days. Use the latest
+successful audit and refresh the data after `valid_until` (36 hours).
+The report uses only public sources and runs independently of signing,
+publication and [Release health](#release-health-alerts).
+
+- `components.json` identifies each verified package by release ID, tag,
+  revision, architecture and SHA-256. Retired versions keep their migration
+  target. Legacy packages can lack runtime versions or a full build inventory.
+- `dependency-review.json` records the component file digest, per-source
+  errors and suggested actions. Join results by tag and architecture.
+  `review` means a match needs investigation. `unknown` includes incomplete
+  evidence and missing ranges. A timeout, rate limit or missing report
+  leaves the review open. A negative lookup covers only the available data.
+
+| What to inspect | How to decide |
+| --- | --- |
+| Alpine | Compare the recorded APK revision, source package and repository with [SecDB](https://secdb.alpinelinux.org/) and each architecture's index. A `current-index` origin is inferred. Check subpackage scope, unversioned entries and whether the fix is available on both mirrors. |
+| Build tools and static libraries | `builder` describes a fresh native image. `build-tool` describes a historical build. Refresh tools and assess the build process. For affected static libraries, review a package revision for an eligible source and redeploy the verified replacement. |
+| Node and embedded dependencies | Compare the [security notices](https://nodejs.org/en/blog/vulnerability) with the [structured ranges](https://github.com/nodejs/security-wg/blob/main/vuln/core/index.json) and same-major security releases. Check OpenSSL, SQLite, libuv and V8 against runtime evidence. Host updates cannot replace embedded code. |
+| Installed npm tree | Check the paths in `locations` for npm (including npx), Corepack and nested dependencies. The [GitHub Advisory Database](https://github.com/advisories) receives batches of package names. The runner uses its own npm semver library to check versions locally. Verify affected usage and prefer an upstream Node fix. |
+
+To repeat the review from a trusted checkout on Linux, use a current
+authenticated GitHub CLI, Python 3.11+, GnuPG, Docker, Node.js and npm.
+Place current `x64.json` and `arm64.json` from the same run's
+`current-builder-<attempt>-<arch>` artifacts in `builders/`. Omitting either
+file marks that builder unavailable. Run in a fresh directory for each
+report and keep the original evidence.
+
+```sh
+export GITHUB_REPOSITORY=zackzergzeng/node-static-build-service
+out="$(mktemp -d)"
+python3 -B .github/scripts/sign-node.py audit --components "$out/components.json" &&
+  python3 -B .github/scripts/dependency_review.py "$out/components.json" builders
+```
+
 ### Release health alerts
 
 [Release health](.github/workflows/release-health.yml) checks the public
@@ -710,7 +749,7 @@ summary or the artifact. Delete the variable to return to artifact-only mode.
 
 Do **not** use the repository's "Latest" release or
 `/repos/{owner}/{repo}/releases/latest` for these binaries. That pointer is
-kept for project releases such as `0.3.1`.
+kept for project releases such as `0.4.0`.
 
 Download a known Node version:
 
@@ -757,8 +796,15 @@ are available. A fresh build can have a different digest. A draft for a differen
 commit, a pre-existing tag, extra assets or a changed file stops publication.
 Inspect the draft and preserve the original evidence before any manual cleanup.
 With release immutability enabled, publication locks the tag and assets.
-Use a reviewed package revision (e.g. `-r2`) for corrections. Existing
-releases published before the setting changed remain mutable.
+Use a reviewed package revision (e.g. `-r2`) for corrections.
+
+**Before editing an older release**, verify the tag and all expected files.
+Enabling immutability can leave older releases unlocked at first. Saving a
+change to the release notes can then lock the tag and assets, as happened
+when this project updated the migration notice on
+[node-v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0).
+Check the release's `immutable` field before and after editing. If it is
+`true`, you can still update the notes, but you cannot add or replace files.
 
 Before recompiling a missing package on `main`, the planner checks recent
 failed release runs of this workflow, starting eight UTC days back. It reads

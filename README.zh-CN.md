@@ -371,7 +371,7 @@ NODE_VERSION=v24.24.0 PUBLISH_ARCHES=all bash release.sh --existing
 重跑会跳过内容相同的文件，遇到内容冲突、无关草稿、已有标签或多余附件时停止并保留现场。
 锁定后无法再追加另一种架构。旧的可变 Release 仍可按原有流程补齐元数据。
 
-Node 标签与项目自身的版本标签（例如 `0.3.1`）分开，发布时保留仓库的 Latest 指向。
+Node 标签与项目自身的版本标签（例如 `0.4.0`）分开，发布时保留仓库的 Latest 指向。
 
 不设置 `PUBLISH_GITHUB_REPO` 时，产物只留在 `$DATA_DIR/output`。
 发布失败会走现有的 webhook 通知（如果配置了 `NOTIFY_WEBHOOK`），并且不会
@@ -392,8 +392,8 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 
 Linux AArch64 选 `arm64`，Linux x86-64 选 `x64`。下载同一版本、同一架构的
 压缩包及配套文件，共 **6 个文件**。请完整解压
-[构建服务 0.3.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.1)
-或更高版本的可信源码包，保留隐藏目录 `.github`。验签工具使用该副本中的退役记录。
+[构建服务 0.4.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.4.0)
+等可信版本的源码包，保留隐藏目录 `.github`。验签工具使用该副本中的退役记录。
 如需最新迁移提示，请使用已审阅的 `main` 源码。
 请在源码根目录执行下面的命令。需要 Python 3.11+、GnuPG 2.4 和支持
 `gh attestation verify` 的新版 GitHub CLI。
@@ -513,6 +513,38 @@ Actions 摘要分别记录首次排队、等待执行器、构建、验收、上
 [发布工作流](.github/workflows/publish-node.yml)按顺序向同一标签上传两种架构的包，
 为每个验收通过的包独立签名并生成构建证明。私有仓库跳过版本查询、编译与发布。
 
+### 依赖安全复核
+
+进入 **Actions → Build static Node.js**，选择 `main` 上已完成的每日运行，
+在摘要查看 **Review public dependency advisories**。可在七天内下载
+`dependency-review-<attempt>`。请使用最近一次成功验签的结果，过了
+`valid_until`（36 小时）重新检查。报告仅查询公开数据，独立于签名、发布和[发布告警](#发布告警)。
+
+- `components.json` 按发布 ID、标签、修订、架构和 SHA-256 标识每个验签通过的包。
+  退役版本保留迁移目标。早期包可能缺少运行时版本或完整的构建清单。
+- `dependency-review.json` 记录清单摘要、各来源的错误和建议动作。按标签和架构关联。
+  `review` 表示命中待复核，`unknown` 包括证据不足和公告范围不明。遇到超时、
+  限流或报告缺失时请保留待办。未命中只代表现有数据中没有匹配项。
+
+| 复核范围 | 判断与处置 |
+| --- | --- |
+| Alpine | 用完整 APK 修订、来源包和仓库核对 [SecDB](https://secdb.alpinelinux.org/) 和两种架构的索引。`current-index` 表示按当前索引推断。复核子包是否受影响、没有修复版本的条目以及两种架构能否取得修复版。 |
+| 构建工具和静态库 | `builder` 对应当前原生镜像，`build-tool` 对应当时的构建环境。更新工具并检查构建过程。确认静态库有影响后，按策略审查符合条件的包修订，验收并重新部署。 |
+| Node 和内置依赖 | 将[官方安全公告](https://nodejs.org/en/blog/vulnerability)与[结构化版本范围](https://github.com/nodejs/security-wg/blob/main/vuln/core/index.json)、同一主版本的安全更新对照。按运行时证据复核 OpenSSL、SQLite、libuv 和 V8。更新宿主机不会替换静态包内的代码。 |
+| 实际安装的 npm 包 | 在 `locations` 查看 npm（含 npx）、Corepack 和各层依赖路径。仅向 [GitHub 安全公告库](https://github.com/advisories) 分批查询包名，用运行器自带 npm 的 semver 在本地比较版本。核实触发条件，优先使用上游修复后的 Node 版本。 |
+
+在 Linux 可信源码目录复查时，需要新版已认证的 GitHub CLI、Python 3.11+、
+GnuPG、Docker、Node.js 和 npm。从同一次运行的 `current-builder-<attempt>-<arch>`
+产物中将 `x64.json` 和 `arm64.json` 放到 `builders/`。缺少哪个架构的文件，
+报告就标记该构建镜像不可用。每次使用新输出目录，保留原始证据。
+
+```sh
+export GITHUB_REPOSITORY=zackzergzeng/node-static-build-service
+out="$(mktemp -d)"
+python3 -B .github/scripts/sign-node.py audit --components "$out/components.json" &&
+  python3 -B .github/scripts/dependency_review.py "$out/components.json" builders
+```
+
 ### 发布告警
 
 [Release health](.github/workflows/release-health.yml) 在 `main` 构建结束后巡检，
@@ -578,7 +610,7 @@ GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scri
 
 **不要**用仓库的 "Latest" Release 或
 `/repos/{owner}/{repo}/releases/latest` 来下载这些二进制。"Latest" 留给
-像 `0.3.1` 这样的项目版本。
+像 `0.4.0` 这样的项目版本。
 
 下载已知的 Node 版本：
 
@@ -617,8 +649,13 @@ GPG 签名，并确认压缩包和签名的证明都来自本次提交，然后�
 失败时请在临时产物保留期内到**原运行记录**重跑失败作业。新编译的摘要可能变化。
 遇到其他提交创建的草稿、已占用的标签、多余的附件或文件变更，发布会停止。
 清理前请人工核对草稿并保留原始验收证据。开启不可变发布后，正式发布时会锁定
-标签和附件，修正时请走经过审核的包修订流程（例如 `-r2`）。开启前已发布的
-Release 仍可修改。
+标签和附件，修正时请走经过审核的包修订流程（例如 `-r2`）。
+
+**编辑旧版说明前，请先核对标签和所有预期附件。** 开启不可变发布时，旧版可能没有
+立即锁定，但保存说明时 GitHub 可能会锁定标签和附件。本项目更新
+[node-v26.15.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.0)
+迁移提示时就发生了这种情况。编辑前后都请核对 Release 的 `immutable` 字段。
+值为 `true` 时仍能编辑说明，但不能追加或替换文件。
 
 `main` 准备重编缺少的包时，会从 8 个 UTC 日前查起，只读取失败的正式发布运行的作业和产物元数据。
 如果上传、签名、生成构建证明或最终发布失败，且验收产物仍可用，计划会暂缓该版本并报告失败。
