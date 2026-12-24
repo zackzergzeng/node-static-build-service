@@ -62,6 +62,7 @@ jobs:
           python3 -B tests/test_repository_settings.py
           bash tests/protect-main.sh
           python3 -B tests/test_inventory.py
+          python3 -B tests/test_component_inventory.py
           python3 -B tests/test_platform.py
           python3 -B tests/test_platform_updates.py
           python3 -B tests/test_native_gate.py

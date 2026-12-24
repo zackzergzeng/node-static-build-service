@@ -254,7 +254,7 @@ class Release:
         print(f"Verified signed release {self.tag} ({self.expected})")
 
 
-def audit_package(repo, release, arch, *, commit=None):
+def audit_package(repo, release, arch, *, commit=None, components=None):
     tag = release["tag_name"]
     name = f"{tag}-linux-{arch}.tar.xz"
     asset = next((a for a in release["assets"] if a["name"] == name), None)
@@ -271,6 +271,9 @@ def audit_package(repo, release, arch, *, commit=None):
             package.check(Path(directory) / path, assets)
         verify_download(repo, Path(directory) / name, provenance=True,
                         commit=release["target_commitish"] if release["draft"] else commit)
+        if components is not None:
+            from component_inventory import collect
+            components.append(collect(repo, release, arch, Path(directory) / name, package.expected))
 
 
 def confirm_lock(repo, release):
@@ -332,13 +335,14 @@ def finalize(repo, version, commit):
     confirm_lock(repo, published)
 
 
-def audit(repo):
+def audit(repo, components_path=None):
     """Read-only. Never execute release contents or authorize a new signature."""
     require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII), "invalid repository")
     rules = policy()
     pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
     releases = listed_releases(pages)
     failures, checked = [], 0
+    components = [] if components_path is not None else None
     if repo.casefold() == REPOSITORY:
         try:
             tags = release_tags(json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/tags?per_page=100")))
@@ -356,12 +360,12 @@ def audit(repo):
             continue
         for arch in ("x64", "arm64"):
             try:
-                audit_package(repo, release, arch)
+                audit_package(repo, release, arch, components=components)
                 checked += 1
-            except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
+            except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.CalledProcessError) as error:
                 failures.append(f"{tag} {arch}")
                 print(f"::error::{tag} {arch} failed release verification")
-                print(f"Verification error: {error}", file=sys.stderr)
+                print(f"Verification error: {str(error)!r}", file=sys.stderr)
     message = f"Verified {checked} packages. Failed {len(failures)}."
     print(message)
     if os.getenv("GITHUB_STEP_SUMMARY"):
@@ -370,6 +374,9 @@ def audit(repo):
             for target in failures:
                 print(f"- {target}", file=summary)
     require(not failures, "invalid or incomplete releases. Inspect the failed targets before retrying.")
+    if components_path is not None:
+        from component_inventory import write_inventory
+        write_inventory(components_path, repo, components)
 
 
 def main():
@@ -385,6 +392,9 @@ def main():
     if sys.argv[1:] == ["audit"]:
         audit(os.environ["GITHUB_REPOSITORY"])
         return
+    if len(sys.argv) == 4 and sys.argv[1:3] == ["audit", "--components"]:
+        audit(os.environ["GITHUB_REPOSITORY"], Path(sys.argv[3]))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "inventory":
         from release_inventory_update import prepare
         prepare(os.environ["GITHUB_REPOSITORY"], Path(sys.argv[2]), audit_package)
@@ -392,7 +402,8 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] in ("verify", "verify-all"):
         verify_archive(Path(sys.argv[2]).absolute(), provenance=sys.argv[1] == "verify-all")
         return
-    require(sys.argv[1:] in (["prepare"], ["publish"]), "expected prepare, publish, audit, inventory DIR or verify[-all] ARCHIVE")
+    require(sys.argv[1:] in (["prepare"], ["publish"]),
+            "expected prepare, publish, audit [--components FILE], inventory DIR or verify[-all] ARCHIVE")
     release = Release(os.environ["GITHUB_REPOSITORY"], os.environ["NODE_VERSION"],
                       os.environ["ARCHIVE_SHA256"], os.environ.get("NODE_ARCH", "x64"))
     if sys.argv[1:] == ["prepare"]:
