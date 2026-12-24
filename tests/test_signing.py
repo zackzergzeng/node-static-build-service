@@ -18,6 +18,7 @@ spec = importlib.util.spec_from_file_location("sign_node", script)
 signing = importlib.util.module_from_spec(spec)
 with patch.object(sys, "path", [str(script.parent), *sys.path]):
     spec.loader.exec_module(signing)
+    import component_inventory
     from node_policy import Policy
     from node_release_inventory import BEFORE_LOCK, HISTORY
 
@@ -346,6 +347,17 @@ class SigningTests(unittest.TestCase):
         signing.policy.return_value = Policy({"tracked_majors": [28], "verify_only_majors": [24],
                                               "regression_version": "v28.0.0"})
         signing.audit_package(REPO, good, "x64")
+        # Only authenticated bytes are passed to the optional reader. The
+        # existing download must still be present while the reader runs.
+        rows = []
+        with patch.object(component_inventory, "collect",
+                          side_effect=lambda repo, r, a, path, h: (a, path.is_file(), h)) as collect:
+            signing.audit_package(REPO, good, "x64", components=rows)
+            self.assertEqual(rows, [("x64", True, self.hash)])
+            with patch.object(signing, "verify_download", side_effect=ValueError("bad proof")), \
+                    self.assertRaisesRegex(ValueError, "bad proof"):
+                signing.audit_package(REPO, good, "x64", components=rows)
+            collect.assert_called_once()
         # Inventory registration must bind both proofs to the peeled public tag.
         signing.gh.reset_mock()
         signing.audit_package(REPO, good, "x64", commit="a" * 40)
@@ -536,7 +548,8 @@ class SigningTests(unittest.TestCase):
               patch.object(signing, "audit_package", side_effect=[ValueError("bad")] + [None] * 5) as check,
               contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
               self.assertRaisesRegex(ValueError, "incomplete releases")):
-            signing.audit(signing.REPOSITORY)
+            signing.audit(signing.REPOSITORY, Path("components.json"))
+        self.assertFalse(Path("components.json").exists())
         self.assertEqual([c.args[-1] for c in check.call_args_list], ["x64", "arm64"] * 3)
         self.assertEqual([c.args[-1] for c in check.call_args_list
                           if c.args[1]["tag_name"] == "node-v26.15.0"], ["x64", "arm64"])
