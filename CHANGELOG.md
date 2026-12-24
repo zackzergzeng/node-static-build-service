@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+This release adds read-only dependency reports to the build service.
+Existing Node.js archives, checksums and signatures are unchanged.
+
+### Added
+
+- [Dependency review](README.md#dependency-review) exports per-architecture
+  component evidence from verified downloads. Legacy packages retain their
+  evidence gaps and retired packages keep their migration targets.
+- Alpine checks distinguish static libraries, historical build tools and
+  fresh native x64 and ARM64 builders. Node security checks highlight notices
+  missing from structured data and show embedded library versions for review.
+- Installed npm dependencies are matched against reviewed GitHub advisories
+  by package, version and path. Actions retains the JSON reports for seven days.
+  Missing feeds and advisory matches leave signing and release gates unchanged.
+
+### Changed
+
+- [Recovery guidance](README.md#signing-and-recovery) now explains when
+  saving notes on an older release may lock its tag and assets.
+
 ## [0.3.1] - 2026-12-23
 
 This patch updates the build service. Rebuild your local builder image

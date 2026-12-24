@@ -552,7 +552,7 @@ if "github.event_name != 'pull_request'" not in jobs["release"]["if"]:
 resolve = next(step for step in jobs["plan"]["steps"] if step.get("id") == "decide")
 if "node_policy.py regression" not in resolve["run"]:
     raise SystemExit("PR regression build must use the original failing Node version")
-if list(jobs) != ["plan", "compile", "release", "finalize", "audit", "timings"]:
+if list(jobs) != ["plan", "compile", "release", "finalize", "audit", "builders", "advisories", "timings"]:
     raise SystemExit(f"jobs are {list(jobs)}")
 timings = jobs["timings"]
 if (timings["permissions"] != {"contents": "read", "actions": "read"} or
@@ -638,6 +638,29 @@ if (audit["permissions"] != {"contents": "read", "attestations": "read"} or
         "needs.plan.outputs.failures" not in text or "sign-node.py audit" not in run_text(audit) or
         "--error-list" not in run_text(jobs["plan"])):
     raise SystemExit("release failures must be reported independently in a read-only job")
+builders, advisories = jobs["builders"], jobs["advisories"]
+for job in (builders, advisories):
+    if (job["permissions"] != {"contents": "read"} or job.get("continue-on-error") != "true" or
+            "github.repository == 'zackzergzeng/node-static-build-service'" not in job["if"]):
+        raise SystemExit("advisory reports must be optional, read-only and confined to this repository")
+if ("github.event_name != 'pull_request'" not in builders["if"] or "!inputs.node_version" not in builders["if"]
+        or "github.ref == 'refs/heads/main'" not in builders["if"]
+        or builders["strategy"]["matrix"]["arch"] != ["x64", "arm64"]
+        or builders["runs-on"] != jobs["compile"]["runs-on"]
+        or "--network none --read-only" not in run_text(builders)):
+    raise SystemExit("inspect current builders only on native public release runners")
+verified = next(step for step in audit["steps"] if step.get("id") == "verified")
+handoff = audit["steps"][-1]
+if (verified.get("continue-on-error") or "--components" not in verified["run"] or
+        "steps.verified.outcome == 'success'" not in handoff["if"] or handoff.get("continue-on-error") != "true" or
+        advisories["needs"] != ["audit", "builders"] or "needs.audit.result == 'success'" not in advisories["if"]
+        or "dependency_review.py" not in run_text(advisories)
+        or handoff["with"]["name"] != advisories["steps"][1]["with"]["name"]
+        or "github.run_attempt" not in handoff["with"]["name"]):
+    raise SystemExit("only hand off successfully audited data within the same attempt")
+if any(set(jobs[name].get("needs", [])) & {"builders", "advisories"}
+       for name in ("plan", "compile", "release", "finalize", "audit")):
+    raise SystemExit("advisory services must never gate publication or verification")
 if jobs["compile"]["permissions"] != {"contents": "read"}:
     raise SystemExit("compile is not read-only")
 if jobs["compile"]["timeout-minutes"] != 300:

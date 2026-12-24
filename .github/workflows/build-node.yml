@@ -425,10 +425,114 @@ jobs:
           echo "Excluded targets: $FAILED" >> "$GITHUB_STEP_SUMMARY"
           exit 1
       - name: Verify signed downloads and build provenance
+        id: verified
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B .github/scripts/sign-node.py audit
+        run: |
+          args=()
+          if [[ "$GITHUB_REPOSITORY" == zackzergzeng/node-static-build-service ]]; then
+            args+=(--components "$RUNNER_TEMP/components.json")
+          fi
+          python3 -B .github/scripts/sign-node.py audit "${args[@]}"
+      - name: Hand off only verified component records
+        if: >-
+          !cancelled() && steps.verified.outcome == 'success' &&
+          github.repository == 'zackzergzeng/node-static-build-service'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-components-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/components.json
+          retention-days: 7
+          if-no-files-found: error
+
+  builders:
+    name: Inspect current builder (${{ matrix.arch }})
+    if: >-
+      github.repository == 'zackzergzeng/node-static-build-service' && github.event.repository.private == false &&
+      github.event_name != 'pull_request' && !inputs.node_version &&
+      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record packages installed in a fresh native builder
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          unset GH_TOKEN GITHUB_TOKEN
+          docker build --no-cache -t node-static-build-service:review .
+          docker run --rm -i --network none --read-only --cap-drop ALL --user 65534:65534 \
+            --security-opt no-new-privileges --entrypoint python3 node-static-build-service:review \
+            -B - > "$RUNNER_TEMP/$TARGET_ARCH.json" <<'PY'
+          import json, platform, subprocess
+          from pathlib import Path
+          record = json.loads(Path("/etc/node-static-platform.json").read_bytes())
+          packages = subprocess.check_output(["apk", "--no-network", "info", "-v"], text=True).splitlines()
+          print(json.dumps({"arch": platform.machine(), "image": record["base_image"], "apks": sorted(packages),
+                            "alpine": Path("/etc/alpine-release").read_text().strip()}))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: current-builder-${{ github.run_attempt }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.json
+          retention-days: 7
+          if-no-files-found: error
+
+  advisories:
+    name: Review public dependency advisories
+    needs: [audit, builders]
+    if: >-
+      !cancelled() && needs.audit.result == 'success' &&
+      github.repository == 'zackzergzeng/node-static-build-service'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-components-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: current-builder-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/builders
+          merge-multiple: true
+      - name: Compare verified packages with public advisory sources
+        timeout-minutes: 11
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B .github/scripts/dependency_review.py \
+            "$RUNNER_TEMP/review/components.json" "$RUNNER_TEMP/builders"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-review-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review/*.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Make a missing report visible
+        if: failure()
+        run: |
+          echo '### Dependency review unavailable' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Check the verified inputs and review upstream notices manually.' >> "$GITHUB_STEP_SUMMARY"
+          echo '::warning::Dependency report incomplete. Keep open reviews pending.'
 
   timings:
     name: Report build timings
