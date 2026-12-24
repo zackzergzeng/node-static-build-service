@@ -2,9 +2,7 @@
 """Read-only Alpine platform review. Never edits pins or installs packages."""
 import argparse
 from datetime import date, datetime, timezone
-import gzip
 import hashlib
-import io
 import json
 import re
 import subprocess
@@ -12,7 +10,7 @@ import sys
 import tarfile
 
 import node_platform as platform
-from platform_security import (ARCHES, DOCKERFILE, LIFECYCLE, LIMIT, fetch, security_fixes,
+from platform_security import (ARCHES, DOCKERFILE, LIFECYCLE, apk_records, fetch, security_fixes,
                                support_date, version_key)
 
 
@@ -29,21 +27,7 @@ def image_pin(series):
 
 
 def apk_versions(data, arch):
-    # Only read index text. The Docker build independently checks APK signatures.
-    # APK indexes concatenate a gzip signature block and a gzip data block.
-    with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
-        payload = stream.read(LIMIT + 1)
-    if len(payload) > LIMIT:
-        raise ValueError("expanded APK index too large")
-    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
-        for item in archive:
-            if not item.isfile() or item.size > LIMIT:
-                raise ValueError("unexpected APK index member")
-            if item.name == "APKINDEX":
-                records = archive.extractfile(item).read().decode().split("\n\n")
-                break
-        else:
-            raise ValueError("missing APKINDEX")
+    records = apk_records(data)
     versions = {}
     for record in records:
         if "\nP:musl" not in "\n" + record:
