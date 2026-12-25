@@ -22,13 +22,16 @@ ARG APK_MIRROR=dl-cdn.alpinelinux.org
 #                    python3, tar, file
 #   OpenSSL pin: nasm, perl, perl-text-template
 #   service:         bash, ca-certificates, curl, gnupg, github-cli, jq, tini, tzdata, xz
-# Use the official multi-architecture index. Record the installed apk versions.
+# Also refresh BusyBox and its installed subpackages inherited from the base
+# image. The exact musl constraints still apply to this transaction.
 # hadolint ignore=DL3018
 RUN case "$MUSL_VERSION" in ''|*[!0-9.r-]*) echo 'Expected a full musl APK revision' >&2; exit 1 ;; esac \
  && sed -i "s#dl-cdn.alpinelinux.org#${APK_MIRROR}#g" /etc/apk/repositories \
- && apk add --no-cache \
+ && apk add --no-cache --upgrade \
       bash \
       build-base \
+      busybox \
+      busybox-binsh \
       ca-certificates \
       curl \
       file \
@@ -42,6 +45,7 @@ RUN case "$MUSL_VERSION" in ''|*[!0-9.r-]*) echo 'Expected a full musl APK revis
       perl \
       perl-text-template \
       python3 \
+      ssl_client \
       tar \
       tini \
       tzdata \
