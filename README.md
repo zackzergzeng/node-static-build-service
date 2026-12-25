@@ -113,6 +113,13 @@ Image-build arguments
 | `MUSL_VERSION` | See [Dockerfile](Dockerfile) | Exact Alpine package version for both `musl` and `musl-dev`, including `-rN` |
 | `APK_MIRROR` | `dl-cdn.alpinelinux.org` | apk mirror used **only** during `docker build`. Example for mainland China: `--build-arg APK_MIRROR=mirrors.tuna.tsinghua.edu.cn` |
 
+Image builds refresh the inherited `busybox`, `busybox-binsh` and `ssl_client`.
+On Alpine 3.25 all three must have the same version, at least `1.38.0-r13`.
+Check SecDB and both architecture indexes before raising this minimum. Rebuild
+without cache and replace self-hosted containers to pick up the update. This
+check only applies to fresh builders. Existing Node archives and their recorded
+build environments stay unchanged.
+
 Review a candidate without changing the build. These commands require Python 3
 and Docker Buildx. Review the pinned branch, the current stable branch,
 or a specific branch.

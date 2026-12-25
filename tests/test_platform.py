@@ -48,6 +48,26 @@ class PlatformTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             platform.platform_record(self.alpine, self.musl, "3.1.1", self.packages)
 
+    def test_builder_refresh_checks_the_branch_floor_with_apk(self):
+        order = self.enterContext(patch.object(platform.subprocess, "check_output"))
+        platform.check_busybox("3.22.3", [])
+        order.assert_not_called()
+        for version, result in (("1.38.0-r13", "="), ("1.38.0-r14", ">")):
+            order.return_value = result + "\n"
+            with redirect_stdout(io.StringIO()):
+                platform.check_busybox("3.25.0", [n + "-" + version for n in platform.BUSYBOX_PACKAGES])
+            order.assert_called_with(["apk", "--no-network", "version", "-t", version, "1.38.0-r13"], text=True)
+        old = [n + "-1.38.0-r9" for n in platform.BUSYBOX_PACKAGES]
+        for result in ("<", "?", ""):
+            order.return_value = result
+            with self.assertRaisesRegex(ValueError, "minimum"):
+                platform.check_busybox("3.25.1", old)
+        for invalid in (old[:-1], old * 2, old[:-1] + ["ssl_client-1.38.0-r13"]):
+            with self.assertRaises(ValueError):
+                platform.check_busybox("3.25.1", invalid)
+        # Re-verifying a historical archive must not enforce today's builder policy.
+        platform.platform_record(self.alpine, self.musl, self.release, self.packages + old)
+
     def test_split_static_packages(self):
         record = platform.platform_record(self.alpine, self.musl, self.release,
                                           [*self.packages, "libgcc-static-" + self.musl])
