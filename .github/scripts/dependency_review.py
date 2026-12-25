@@ -12,6 +12,7 @@ import sys
 import advisory_alpine as alpine
 import advisory_node as node
 import advisory_npm as npm
+import dependency_triage as triage
 from advisory_common import maintained, problem
 from node_metadata import parse_json, read_json
 from node_release_inventory import REPOSITORY
@@ -99,16 +100,49 @@ def review(raw, directory, now):
 
     fields = ("tag", "arch", "source", "revision", "release_id", "status", "replacement",
               "archive_sha256", "binary_sha256", "evidence")
-    return {"schema": 1, "repository": data["repository"], "generated_at": now.isoformat(),
-            "valid_until": expires.isoformat(), "components_sha256": hashlib.sha256(raw).hexdigest(),
-            "packages": [{k: p[k] for k in fields} for p in data["packages"]],
-            "maintained": len(maintained(data)), "builders": snapshots,
-            "sources": sources, "actions": ACTIONS}
+    report = {"schema": 1, "repository": data["repository"], "generated_at": now.isoformat(),
+              "valid_until": expires.isoformat(), "components_sha256": hashlib.sha256(raw).hexdigest(),
+              "packages": [{k: p[k] for k in fields} for p in data["packages"]],
+              "maintained": len(maintained(data)), "builders": snapshots,
+              "sources": sources, "actions": ACTIONS}
+    report["triage"] = triage.classify(report, now.date())
+    return report
 
 
 def code(value):
     # Treat values from packages, advisories or upstream notices as data.
     return "`" + re.sub(r"[^a-zA-Z0-9./:_@ +~,()-]", "?", str(value))[:120] + "`"
+
+
+def decision_summary(result):
+    if "error" in result:
+        return ["### Linux assessment unavailable", result["error"] + ". Keep open reviews pending.", ""]
+    counts = result["counts"]
+    lines = ["### Linux assessment", "",
+             " · ".join(f"{name} {counts.get(name, 0)}" for name in (*triage.DECISIONS, "review")),
+             "Counts group each advisory by scope, package and installed version. Raw matches remain below.", ""]
+    for scope in triage.SCOPES:
+        rows = [f for f in result["findings"] if f["scope"] == scope]
+        if rows:
+            lines.append(f"- **{scope}** {len(rows)} matches. {ACTIONS[scope]}")
+    tar = [f for f in result["findings"] if f["scope"] == "npm" and f["package"] == "tar"]
+    if tar:
+        versions = ", ".join(code(v) for v in sorted({f["version"] for f in tar}))
+        lines.append(f"- **Prioritize npm tar** {versions} ({len(tar)} matches). "
+                     "Check archive handling and the dependency in each upstream Node distribution.")
+    reviewed = [f for f in result["findings"] if "review" in f]
+    reviewed.sort(key=lambda f: f["decision"] != "confirmed")
+    for item in reviewed[:30]:
+        rule = item["review"]
+        state = "review again (" + item["invalidated"] + ")" if "invalidated" in item else item["decision"]
+        lines.append(f"- **{state}** {code(item['scope'])} {code(item['package'] + '@' + item['version'])} "
+                     f"{code(item['advisory'])} · expires {rule['expires']} UTC · {code(rule['reason'])}")
+    if len(reviewed) > 30:
+        lines.append("See the report for the remaining assessments.")
+    if result["unmatched"]:
+        lines.append(f"- {len(result['unmatched'])} review records did not match this snapshot. "
+                     "Check source coverage and remove obsolete decisions through review.")
+    return lines + [""]
 
 
 def summary(report):
@@ -118,6 +152,7 @@ def summary(report):
              f"Verified {len(report['packages'])} packages, reviewed {report['maintained']}. "
              f"Refresh by {code(report['valid_until'])}.",
              "Use the dependency-review artifact for full ranges, fixes, paths and evidence.", "",
+             *decision_summary(report["triage"]),
              "| Source | Review | Unknown | Other results |", "| --- | ---: | ---: | --- |"]
     for name, source in sources.items():
         counts = source["counts"]

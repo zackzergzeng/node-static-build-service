@@ -79,6 +79,7 @@ def affected(entries, names):
             if not isinstance(version_range, str) or not (fixed is None or isinstance(fixed, str)):
                 raise ValueError("invalid npm version scope")
             yield pkg["name"], {"ghsa": ghsa, "cve": cve, "url": f"{DATABASE}/{ghsa}",
+                                "updated_at": entry.get("updated_at"),
                                 "severity": entry["severity"], "range": version_range, "fixed": fixed}
 
 

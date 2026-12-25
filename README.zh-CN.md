@@ -538,6 +538,27 @@ Actions 摘要分别记录首次排队、等待执行器、构建、验收、上
 | Node 和内置依赖 | 将[官方安全公告](https://nodejs.org/en/blog/vulnerability)与[结构化版本范围](https://github.com/nodejs/security-wg/blob/main/vuln/core/index.json)、同一主版本的安全更新对照。按运行时证据复核 OpenSSL、SQLite、libuv 和 V8。更新宿主机不会替换静态包内的代码。 |
 | 实际安装的 npm 包 | 在 `locations` 查看 npm（含 npx）、Corepack 和各层依赖路径。仅向 [GitHub 安全公告库](https://github.com/advisories) 分批查询包名，用运行器自带 npm 的 semver 在本地比较版本。核实触发条件，优先使用上游修复后的 Node 版本。 |
 
+#### 登记 Linux 复核结论
+
+`triage.findings` 按范围、包名、准确版本和公告归组。登记前先查看对应目标和原始
+`sources` 记录。优先核对各维护线随 npm 安装的 `tar`，逐条查看公告所列修复版本。
+标准包继续使用上游 Node 自带的依赖。某条公告只涉及 Windows 时，同一包的其他公告仍需复核。
+
+通过 PR 更新 [dependency-reviews.json](.github/scripts/dependency-reviews.json)。
+从目标记录原样复制 `scope`、`package`、`version`、`advisory` 和 `evidence_sha256`，
+填写可公开的判断依据 `reason`、UTC 复核日期 `reviewed` 和到期日期 `expires`
+（YYYY-MM-DD，间隔不超过 90 天），并选择一个 `decision`。
+
+| 结论 | 适用场景 |
+| --- | --- |
+| `tracking` | 仍需判断 Linux 使用条件或等待上游修复，持续跟踪。 |
+| `not-applicable` | 有证据表明这些 Linux 目标缺少公告要求的条件。 |
+| `confirmed` | 已确认受影响，需要处置。未披露的细节请走私密报告渠道。 |
+
+到期日 UTC 零点起，或公告、安装路径、目标集合、归档摘要发生变化时，相关结论回到
+`review`。原始版本命中始终保留。清理旧记录前先检查 `triage.unmatched`，
+数据缺失时无法确认已经修复。
+
 在 Linux 可信源码目录复查时，需要新版已认证的 GitHub CLI、Python 3.11+、
 GnuPG、Docker、Node.js 和 npm。从同一次运行的 `current-builder-<attempt>-<arch>`
 产物中将 `x64.json` 和 `arm64.json` 放到 `builders/`。缺少哪个架构的文件，

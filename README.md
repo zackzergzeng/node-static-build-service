@@ -659,6 +659,31 @@ publication and [Release health](#release-health-alerts).
 | Node and embedded dependencies | Compare the [security notices](https://nodejs.org/en/blog/vulnerability) with the [structured ranges](https://github.com/nodejs/security-wg/blob/main/vuln/core/index.json) and same-major security releases. Check OpenSSL, SQLite, libuv and V8 against runtime evidence. Host updates cannot replace embedded code. |
 | Installed npm tree | Check the paths in `locations` for npm (including npx), Corepack and nested dependencies. The [GitHub Advisory Database](https://github.com/advisories) receives batches of package names. The runner uses its own npm semver library to check versions locally. Verify affected usage and prefer an upstream Node fix. |
 
+#### Record a Linux assessment
+
+`triage.findings` groups each advisory by scope, package and exact version.
+Look at the targets and the original `sources` rows before recording a
+decision. For example, check the `tar` that ships inside npm across all
+maintained lines. Check each advisory's own fixed version. Keep the standard
+build on upstream Node dependencies. A Windows-only advisory for one package
+does not exempt its other advisories.
+
+In a PR against [dependency-reviews.json](.github/scripts/dependency-reviews.json),
+copy the exact `scope`, `package`, `version`, `advisory` and `evidence_sha256`
+from the finding. Include a public `reason`, UTC `reviewed` and `expires`
+dates (YYYY-MM-DD, at most 90 days apart) and one `decision`.
+
+| Decision | Use |
+| --- | --- |
+| `tracking` | Check Linux usage or wait for a fixed upstream bundle. Keep the lead visible. |
+| `not-applicable` | Explain the missing condition for these exact Linux targets. |
+| `confirmed` | Record a verified impact that requires action. Use private reporting for undisclosed details. |
+
+Decisions expire at the start of the expiry date in UTC. A changed advisory,
+installed path, target set or archive digest returns the finding to `review`.
+The original version match remains visible. Look at `triage.unmatched` before
+removing obsolete records. Missing data cannot establish a fix.
+
 To repeat the review from a trusted checkout on Linux, use a current
 authenticated GitHub CLI, Python 3.11+, GnuPG, Docker, Node.js and npm.
 Place current `x64.json` and `arm64.json` from the same run's
