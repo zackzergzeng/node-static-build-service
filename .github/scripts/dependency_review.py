@@ -1,4 +1,4 @@
-"""Summarize public advisory data without changing a release or health alert."""
+"""Summarize public advisory data and emit a read-only status for release health."""
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -12,6 +12,7 @@ import sys
 import advisory_alpine as alpine
 import advisory_node as node
 import advisory_npm as npm
+import dependency_health
 import dependency_triage as triage
 from advisory_common import maintained, problem
 from node_metadata import parse_json, read_json
@@ -59,12 +60,12 @@ def inventory(raw, now):
     if data["schema"] != 1 or data["repository"].casefold() != REPOSITORY or not data["packages"]:
         raise ValueError("unexpected component inventory")
     generated = datetime.fromisoformat(data["generated_at"])
-    if not -timedelta(minutes=5) <= now - generated < timedelta(hours=36):
+    if not -timedelta(minutes=5) <= now - generated < dependency_health.MAX_AGE:
         raise ValueError("expired or future component inventory")
     found = {(p["tag"], p["arch"]) for p in data["packages"]}
     if len(found) != len(data["packages"]) or found != {(t, a) for t, _ in found for a in alpine.MACHINES}:
         raise ValueError("incomplete architecture pair")
-    return data, generated + timedelta(hours=36)
+    return data, generated + dependency_health.MAX_AGE
 
 
 def current_builders(directory):
@@ -214,6 +215,10 @@ def main(components, builders):
     with components.with_name("dependency-review.json").open("x", encoding="utf-8") as output:
         json.dump(report, output, sort_keys=True, indent=2, allow_nan=False)
         output.write("\n")
+    if path := os.getenv("GITHUB_OUTPUT"):
+        with Path(path).open("a", encoding="utf-8") as output:
+            for key, value in dependency_health.signal(report).items():
+                print(f"{key}={value}", file=output)
     if path := os.getenv("GITHUB_STEP_SUMMARY"):
         with open(path, "a", encoding="utf-8") as output:
             output.write(text)

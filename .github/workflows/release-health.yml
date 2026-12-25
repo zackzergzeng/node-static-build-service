@@ -36,7 +36,8 @@ jobs:
       inventory: ${{ steps.report.outputs.inventory }}
     steps:
       # For workflow_run, github.sha is the default branch commit. Never
-      # check out the triggering head or consume its artifacts or caches.
+      # check out the triggering head or download its artifacts or caches.
+      # The dependency check uses fixed step results and artifact metadata only.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}

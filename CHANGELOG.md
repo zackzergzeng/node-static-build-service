@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-25
+
+### Fixed
+
+- Fresh Alpine 3.25 builders update BusyBox, busybox-binsh and ssl_client
+  and check a minimum of 1.38.0-r13 on both architectures. Rebuild self-hosted
+  images without cache and replace existing containers to apply the update.
+  The Alpine index digest and exact musl revision are unchanged.
+
+### Changed
+
+- [Dependency review](README.md#record-a-linux-assessment) separates Linux
+  decisions by scope and exact evidence. Expired or changed assessments
+  return to review. The report prioritizes tar inside the bundled npm tree.
+- [Release health](README.md#release-health-alerts) reports confirmed impacts
+  through the existing optional issue. Incomplete checks and stale reports
+  prevent automatic closure. Advisory availability does not gate publication.
+
+This build service update leaves existing Node archives and their bundled
+npm dependencies unchanged. Continue to follow upstream fixes.
+
 ## [0.4.0] - 2026-12-24
 
 This release adds read-only dependency reports to the build service.

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import urllib.request
 
+import dependency_health
 from node_policy import policy
 from node_release_inventory import (HISTORY, NODE_TAG, REPOSITORY, SERVICE_TAG,
                                     check_history, listed_releases, release_tags)
@@ -29,6 +30,7 @@ ALERTS = {
     "registration": "A locked release has been missing from the inventory for at least 48 hours",
     "alpine": "An Alpine repository used by the builder or a shipped runtime is out of support",
     "musl": "A build or published runtime predates an Alpine musl security fix",
+    "dependency": "A reviewed Linux dependency impact requires action",
 }
 READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError)
 
@@ -110,6 +112,14 @@ def build_checks(repo, now):
             link = f"https://github.com/{repo}/actions/runs/{int(run['id'])}"
             kind = "daily" if run["event"] == "schedule" else "release"
             yield "build", f"The latest {kind} build did not succeed. Inspect the original run at {link}"
+
+    # Forks and exact-version tests do not produce official dependency reports.
+    if repo == REPOSITORY and latest and latest["conclusion"] == "success":
+        try:
+            yield from dependency_health.checks(repo, latest, now, get)
+        except READ_ERRORS as error:
+            yield "unknown", (f"Dependency report metadata could not be verified ({type(error).__name__}). "
+                              "Check the latest main audit before assuming recovery.")
 
 
 def asset_error(release, tag):
