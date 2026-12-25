@@ -454,7 +454,7 @@ cannot receive another architecture later. Older mutable releases retain
 their existing metadata repair path.
 
 These tags are deliberately separate from the project's own semver tags such
-as `0.4.0`. Node builds preserve the repository's "Latest" release.
+as `0.4.1`. Node builds preserve the repository's "Latest" release.
 
 Without `PUBLISH_GITHUB_REPO`, artifacts stay under `$DATA_DIR/output`. A failed publish sends a webhook notification when
 `NOTIFY_WEBHOOK` is set and leaves local artifacts in place.
@@ -478,7 +478,7 @@ also record the Alpine and OpenSSL versions.
 
 Choose `arm64` for Linux AArch64 or `x64` for Linux x86-64. Download **all six
 files** for the same version and architecture. Extract the full source archive
-from a trusted release such as [build service 0.4.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.4.0),
+from a trusted release such as [build service 0.4.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.4.1),
 including the hidden `.github` directory. The
 verifier uses the retirement records in that copy. For the latest migration
 advice, use a reviewed checkout of `main`.
@@ -640,8 +640,8 @@ Open **Actions → Build static Node.js** and choose a completed daily run
 on `main`. Read **Review public dependency advisories** in the summary.
 Download `dependency-review-<attempt>` within seven days. Use the latest
 successful audit and refresh the data after `valid_until` (36 hours).
-The report uses only public sources and runs independently of signing,
-publication and [Release health](#release-health-alerts).
+The report uses only public sources. Signing and publication do not depend
+on it. [Release health](#release-health-alerts) reads the results separately.
 
 - `components.json` identifies each verified package by release ID, tag,
   revision, architecture and SHA-256. Retired versions keep their migration
@@ -708,6 +708,23 @@ workflow** on `main`. The run summary links to the relevant build and releases.
 - A failed or cancelled release build raises an alert. PR builds and
   exact-version artifact tests do not count. A manual build cannot clear
   a failed daily check.
+- A matching, unexpired `confirmed` [Linux assessment](#record-a-linux-assessment)
+  raises a dependency alert through the same optional issue. Range matches,
+  tracking entries and missing structured Node ranges stay in the report.
+  Inspect **Review public dependency advisories** in the linked run.
+- Missing sources, a failed report upload and stale evidence are reported
+  separately as unknown. They fail the health check and prevent automatic
+  closure without opening a public issue on that evidence alone. A confirmed
+  match still raises an alert if a different source fails. Refresh expired or
+  changed confirmations before assuming recovery. If the reviewed version
+  is gone, a fresh complete check can establish recovery.
+- Health checks the latest completed release run on `main` and the exact
+  attempt's step results and report metadata. It never downloads the report.
+  The 36-hour clock starts conservatively at the start of signature verification.
+  A change to the review policy leaves recovery pending until a new audit.
+  Wait for the daily audit or run **Build static Node.js** on `main` with
+  no exact version. That operation can publish missing releases. Running
+  **Release health** alone only reads existing results.
 - A disabled build workflow or no completed daily run created in the past
   36 hours raises a schedule alert. Rerunning an old job keeps its original date.
 - Each tracked major needs the latest stable source release, including its
@@ -781,7 +798,7 @@ summary or the artifact. Delete the variable to return to artifact-only mode.
 
 Do **not** use the repository's "Latest" release or
 `/repos/{owner}/{repo}/releases/latest` for these binaries. That pointer is
-kept for project releases such as `0.4.0`.
+kept for project releases such as `0.4.1`.
 
 Download a known Node version:
 

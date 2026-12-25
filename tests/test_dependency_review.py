@@ -111,10 +111,12 @@ class ReportTests(unittest.TestCase):
         source = self.temp / "components.json"
         source.write_bytes(self.raw())
         summary = self.temp / "summary"
-        with patch.dict(report.os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+        output = self.temp / "outputs"
+        with patch.dict(report.os.environ, GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output)):
             report.main(source, self.builders)
             with self.assertRaises(FileExistsError):
                 report.main(source, self.builders)
+        self.assertEqual(output.read_text(), "impact=none\ncoverage=incomplete\n")
         self.assertEqual(source.read_bytes(), self.raw())
         self.assertIn("Verified 2 packages", summary.read_text())
         self.assertEqual(json.loads((self.temp / "dependency-review.json").read_bytes())["maintained"], 2)

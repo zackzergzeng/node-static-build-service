@@ -376,7 +376,7 @@ NODE_VERSION=v24.24.0 PUBLISH_ARCHES=all bash release.sh --existing
 重跑会跳过内容相同的文件，遇到内容冲突、无关草稿、已有标签或多余附件时停止并保留现场。
 锁定后无法再追加另一种架构。旧的可变 Release 仍可按原有流程补齐元数据。
 
-Node 标签与项目自身的版本标签（例如 `0.4.0`）分开，发布时保留仓库的 Latest 指向。
+Node 标签与项目自身的版本标签（例如 `0.4.1`）分开，发布时保留仓库的 Latest 指向。
 
 不设置 `PUBLISH_GITHUB_REPO` 时，产物只留在 `$DATA_DIR/output`。
 发布失败会走现有的 webhook 通知（如果配置了 `NOTIFY_WEBHOOK`），并且不会
@@ -397,7 +397,7 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 
 Linux AArch64 选 `arm64`，Linux x86-64 选 `x64`。下载同一版本、同一架构的
 压缩包及配套文件，共 **6 个文件**。请完整解压
-[构建服务 0.4.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.4.0)
+[构建服务 0.4.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.4.1)
 等可信版本的源码包，保留隐藏目录 `.github`。验签工具使用该副本中的退役记录。
 如需最新迁移提示，请使用已审阅的 `main` 源码。
 请在源码根目录执行下面的命令。需要 Python 3.11+、GnuPG 2.4 和支持
@@ -523,7 +523,8 @@ Actions 摘要分别记录首次排队、等待执行器、构建、验收、上
 进入 **Actions → Build static Node.js**，选择 `main` 上已完成的每日运行，
 在摘要查看 **Review public dependency advisories**。可在七天内下载
 `dependency-review-<attempt>`。请使用最近一次成功验签的结果，过了
-`valid_until`（36 小时）重新检查。报告仅查询公开数据，独立于签名、发布和[发布告警](#发布告警)。
+`valid_until`（36 小时）重新检查。报告仅查询公开数据。签名和发布独立运行，
+[发布告警](#发布告警)会单独核对复核结果。
 
 - `components.json` 按发布 ID、标签、修订、架构和 SHA-256 标识每个验签通过的包。
   退役版本保留迁移目标。早期包可能缺少运行时版本或完整的构建清单。
@@ -579,6 +580,16 @@ python3 -B .github/scripts/sign-node.py audit --components "$out/components.json
 
 - 发布构建失败或取消时告警。PR 和指定精确版本的验证不计入发布。手动构建成功也不会
   清除每日构建失败的告警。
+- 未过期且证据仍匹配的 `confirmed` [Linux 复核结论](#登记-linux-复核结论)会触发依赖告警，
+  沿用同一条可选的去重 Issue。仅命中版本范围、持续跟踪、缺少 Node 公告范围等情况保留在报告中。
+  请打开巡检所链接运行的 **Review public dependency advisories** 查看详情。
+- 数据源不可用、报告上传失败、证据过期等情况会单独标为未知。巡检失败，已有 Issue 保持打开，
+  单凭这些情况不会新建公开 Issue。其他来源故障不影响已经确认的风险告警。
+  确认结论过期或证据变化后要重新复核。如果相关版本已退出维护范围，完整的新报告可确认恢复。
+- 巡检核对 `main` 最近一次完成的发布运行、对应重试次数的步骤结果和报告元数据，
+  不下载报告。为保守起见，36 小时从验签步骤开始时算起。复核策略变化后需等待重新审计。
+  可等待每日任务，或在 `main` 上运行不指定精确版本的 **Build static Node.js**，
+  后者可能发布缺少的包。单独运行 **Release health** 只复查现有结果。
 - 构建工作流被禁用，或最近 36 小时内创建的定时任务没有一条完成时告警。重跑沿用
   原任务的创建时间。
 - 按版本策略跟踪各主版本的最新稳定源码和已批准的 `-rN` 修订。取 Node.js 索引日期和
@@ -636,7 +647,7 @@ GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scri
 
 **不要**用仓库的 "Latest" Release 或
 `/repos/{owner}/{repo}/releases/latest` 来下载这些二进制。"Latest" 留给
-像 `0.4.0` 这样的项目版本。
+像 `0.4.1` 这样的项目版本。
 
 下载已知的 Node 版本：
 

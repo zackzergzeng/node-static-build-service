@@ -118,6 +118,11 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
   archives without executing them. It checks public advisories with read-only
   permissions. Treat range matches, missing metadata and unindexed Node notices
   as leads for manual review. The job cannot sign, publish or close alerts.
+  [Linux decisions](README.md#record-a-linux-assessment) are reviewed on
+  `main`, bound to exact evidence and time-limited. Keep their reasons public
+  and concise. Release health checks fixed step outcomes and report metadata
+  for the same repository, main commit and attempt. The issue writer receives
+  only allowlisted health codes. Missing or stale evidence prevents recovery.
   Use the private reporting channel above for undisclosed findings.
 - Protect write access to `main` and manual workflow dispatch. Anyone who can
   change the trusted workflow or approve a different archive digest can
