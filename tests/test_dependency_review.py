@@ -1,5 +1,5 @@
 """Report integration with no network, credentials, package execution or writes to GitHub."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 import dependency_review as report
+import dependency_triage as triage
 from node_platform import PACKAGES
 
 
@@ -117,6 +118,91 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(source.read_bytes(), self.raw())
         self.assertIn("Verified 2 packages", summary.read_text())
         self.assertEqual(json.loads((self.temp / "dependency-review.json").read_bytes())["maintained"], 2)
+
+
+class AssessmentTests(unittest.TestCase):
+    def setUp(self):
+        self.today = date(2026, 12, 25)
+        self.targets = [target(arch) for arch in ("arm64", "x64")]
+        self.advisory = {"ghsa": "GHSA-2345-6789-2345", "fixed": "3.1.2", "range": "< 3.1.2"}
+        self.npm = {"name": "tar", "version": "3.1.0", "advisories": {"CVE-2026-12345": [self.advisory]},
+                    "locations": [{"tag": p["tag"], "arch": p["arch"], "path": "lib/node_modules/npm/node_modules/tar"}
+                                  for p in self.targets]}
+        self.sources = {name: {"packages": []} for name in ("node", "alpine", "npm")}
+        self.sources["npm"]["packages"].append(self.npm)
+        self.data = {"packages": self.targets, "builders": [], "sources": self.sources}
+        row, = triage.assess(self.data, self.today, {})["findings"]
+        self.rule = {k: row[k] for k in (*triage.KEY, "evidence_sha256")}
+        self.rule.update(decision="not-applicable", reason="This advisory requires Windows.",
+                         reviewed="2026-12-25", expires="2027-01-08")
+
+    def assess(self):
+        return triage.assess(self.data, self.today, triage.rules([self.rule]))
+
+    def test_repository_reviews_are_exact_and_valid(self):
+        triage.rules(triage.read_json(triage.REVIEWS))
+        for change in ({"expires": "2026-12-25"}, {"expires": "2027-03-26"}, {"reviewed": "20261225"},
+                       {"decision": "ignore"}, {"version": "*"}, {"extra": 1}, {"reason": " "},
+                       {"reason": "not\npublic"}, {"evidence_sha256": "invalid"}, {"scope": "all"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                triage.rules([dict(self.rule, **change)])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            triage.rules([self.rule, dict(self.rule, decision="confirmed")])
+
+    def test_each_advisory_and_version_remains_separate(self):
+        self.npm["locations"].reverse()
+        self.npm["advisories"]["CVE-2026-12346"] = [dict(self.advisory, ghsa="GHSA-4567-4567-4567")]
+        self.sources["npm"]["packages"].append(dict(self.npm, version="3.1.1"))
+        for decision in triage.DECISIONS:
+            self.rule["decision"] = decision
+            result = self.assess()
+            self.assertEqual(result["counts"], {decision: 1, "review": 3})
+            self.assertIn("Prioritize npm tar", "\n".join(report.decision_summary(result)))
+            self.assertEqual(len(self.npm["advisories"]), 2)
+        self.sources["npm"]["packages"].clear()
+        self.assertEqual(self.assess()["unmatched"], [self.rule])
+
+    def test_expiry_and_changes_reopen_the_review(self):
+        def invalidated(reason):
+            row, = self.assess()["findings"]
+            self.assertEqual((row["decision"], row["invalidated"]), ("review", reason))
+        self.today = date(2027, 1, 8)
+        invalidated("expired")
+        self.today = date(2026, 12, 24)
+        invalidated("future")
+        self.today = date(2027, 1, 7)
+        self.assertEqual(self.assess()["counts"], {"not-applicable": 1})
+        for obj, key, value in ((self.targets[0], "archive_sha256", "b" * 64),
+                                (self.npm["locations"][0], "path", "lib/node_modules/other"),
+                                (self.advisory, "range", "< 3.1.3"), (self.advisory, "fixed", "3.1.3")):
+            with self.subTest(key=key), patch.dict(obj, {key: value}):
+                invalidated("changed")
+        self.npm["locations"].pop()
+        invalidated("changed")
+
+    def test_runtime_and_builder_matches_never_share_decisions(self):
+        current = self.targets[0]
+        tag = current["tag"]
+        self.data["builders"] = [{"arch": "arm64", "builder": {"image": "alpine:3.25"}}]
+        self.sources["node"]["packages"] = [{"tag": tag, "arch": "arm64", "source": current["source"],
+            "newer": True, "latest_security": "v26.1.1", "references": ["release"], "advisories": [{"id": "1"}]}]
+        for scope in ("builder", "build-tool", "static"):
+            self.sources["alpine"]["packages"].append({
+                "tag": "builder" if scope == "builder" else tag, "arch": "arm64", "scope": scope,
+                "package": "tool", "origin": "tool", "installed": "1-r1", "repository": "main",
+                "alpine": "3.25", "mapping": "exact", "status": "review",
+                "fixes": [{"fixed": "1-r2", "ids": ["CVE-2026-12345"]}]})
+        findings = self.assess()["findings"]
+        self.assertEqual(len(findings), 6)
+        self.assertEqual({f["scope"] for f in findings}, set(triage.SCOPES))
+        self.assertEqual(len({f["evidence_sha256"] for f in findings}), 6)
+
+    def test_failed_classification_preserves_source_results(self):
+        with patch.object(triage, "read_json", side_effect=ValueError("untrusted details")):
+            result = triage.classify(self.data, self.today)
+        self.assertIn("error", result)
+        self.assertNotIn("untrusted", str(report.decision_summary(result)))
+        self.assertEqual(self.sources["npm"]["packages"], [self.npm])
 
 
 if __name__ == "__main__":

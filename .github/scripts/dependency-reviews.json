@@ -1,0 +1,35 @@
+[
+  {
+    "scope": "npm",
+    "package": "cross-spawn",
+    "version": "7.0.6",
+    "advisory": "GHSA-ghv9-86vm-4v8m",
+    "evidence_sha256": "56965b7734be47df200aff719ca48dcfb05be1c3c956866bfe9e89037247b81a",
+    "decision": "not-applicable",
+    "reason": "The advisory requires Windows batch execution. These two Node 22 archives target Linux.",
+    "reviewed": "2026-12-25",
+    "expires": "2027-02-23"
+  },
+  {
+    "scope": "npm",
+    "package": "tar",
+    "version": "7.5.22",
+    "advisory": "GHSA-7c32-79xj-j3jp",
+    "evidence_sha256": "8f9a1d82adc1fb1c33c2b6b7136b05e4c870758b5b13d9c2f272e6e7f5a86067",
+    "decision": "tracking",
+    "reason": "Review npm archive handling on all three lines. Check upstream bundles for the fix listed in tar 8.0.2.",
+    "reviewed": "2026-12-25",
+    "expires": "2027-01-08"
+  },
+  {
+    "scope": "npm",
+    "package": "tar",
+    "version": "7.5.22",
+    "advisory": "GHSA-hqgx-p3r3-2cfg",
+    "evidence_sha256": "6ac7e516bac0f815553d9f9c31e0668cca33d9e20329f79c26581cafba7ee8d1",
+    "decision": "tracking",
+    "reason": "Linux is in scope. Check how npm handles links during extraction and follow the upstream tar fix.",
+    "reviewed": "2026-12-25",
+    "expires": "2027-01-08"
+  }
+]
