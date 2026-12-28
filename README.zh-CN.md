@@ -551,6 +551,31 @@ Actions 摘要分别记录首次排队、等待执行器、构建、验收、上
 | Node 和内置依赖 | 将[官方安全公告](https://nodejs.org/en/blog/vulnerability)与[结构化版本范围](https://github.com/nodejs/security-wg/blob/main/vuln/core/index.json)、同一主版本的安全更新对照。按运行时证据复核 OpenSSL、SQLite、libuv 和 V8。更新宿主机不会替换静态包内的代码。 |
 | 实际安装的 npm 包 | 在 `locations` 查看 npm（含 npx）、Corepack 和各层依赖路径。仅向 [GitHub 安全公告库](https://github.com/advisories) 分批查询包名，用运行器自带 npm 的 semver 在本地比较版本。核实触发条件，优先使用上游修复后的 Node 版本。 |
 
+#### 按维护方式查看结果
+
+摘要先核实证据和有效期，再把每条记录归入一个类别。同一份公告可能涉及多个 APK
+或安装版本，`Distinct IDs` 一栏在每个类别内按公告编号去重。
+
+| 类别 | 处置方式 |
+| --- | --- |
+| `confirmed` | 优先处理人工确认影响 Linux 的记录，涵盖所有范围。发布巡检仍按复核结论告警。 |
+| `upstream` | Node 及随附的 npm 依赖跟随 Node 官方发版。核对实际打包版本后再确认修复。 |
+| `platform` | 等 Node 官方发布新版本时，一并评估当前构建镜像和静态库的更新。 |
+| `historical` | 检查当时使用的构建工具。当前镜像的版本变化不会改写历史记录。 |
+| `not-applicable` | 保留人工确认不适用的结论，证据变化或到期后重新复核。 |
+
+在 `dependency-review.json` 的 `triage.findings` 中按 `category` 筛选。分类成功后，
+`triage.categories` 会列出各类记录总数、各结论数量和去重后的公告数。展开原始来源明细，
+可查看具体版本，并按架构对照历史构建工具和当前镜像。数据缺失和公告范围不明仍会在摘要中提示。
+分类不会自动确认或关闭风险。
+
+Node 发新版后，在 **Bundled npm tree** 表中核对实际安装的 `npm`、`tar` 和
+`pacote`，包括嵌套副本。只有这三个包的版本和路径都一致时，两个架构才合并显示。
+按新包的 `locations` 逐条核实公告。数据缺失时不能认定已修复。
+
+等待上游修复期间，建议在隔离的低权限环境执行安装，不传入发布凭据。仅运行应用时，
+可在校验完整下载包后省去 npm 和 npx，保留适用的许可文件。
+
 #### 登记 Linux 复核结论
 
 `triage.findings` 按范围、包名、准确版本和公告归组。登记前先查看对应目标和原始

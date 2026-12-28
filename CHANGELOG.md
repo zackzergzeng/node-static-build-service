@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Alpine candidates before compilation. Changes, expired support or
   incomplete checks defer new builds for review. Unrelated metadata repairs
   and download verification continue. Existing pins and archives are unchanged.
+- [Dependency review](README.md#reading-the-maintenance-categories) separates
+  upstream findings, platform changes and historical tools. Confirmed Linux
+  impact and reviewed exclusions take precedence. The summary compares
+  bundled npm, tar and pacote versions by architecture. Existing review
+  decisions, evidence and alert criteria are unchanged.
 
 ## [0.4.1] - 2026-12-25
 

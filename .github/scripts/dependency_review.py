@@ -20,14 +20,22 @@ from node_release_inventory import REPOSITORY
 from platform_security import READ_ERRORS
 
 ACTIONS = {
-    "builder": "Refresh the builder image. Check whether the build process was affected.",
+    "builder": "Check the builder and review platform updates with the next Node release.",
     "build-tool": "Review historical build use. A tool match alone does not imply exposure in Node.",
-    "static": "Check the source package and both architectures. If affected, review a rebuild and redeploy.",
+    "static": "Review the static package on both architectures before the next Node release.",
     "node": "Review upstream scope and deploy a fixed Node release on this major line.",
     "embedded": "Check the recorded runtime against Node notices. Updating host libraries cannot replace it.",
-    "npm": "Check the installed path and advisory conditions. Prefer an upstream Node release with the fix.",
+    "npm": "Check installed paths and follow the versions shipped with the official Node release.",
     "unknown": "Repeat the check or inspect the missing evidence manually. Keep open reviews pending.",
     "retired": "Verify and migrate to the recorded replacement.",
+}
+
+GUIDANCE = {
+    "confirmed": "Act on the confirmed Linux impact. Check Release health.",
+    "upstream": "Follow official Node releases. Keep npm and its bundled dependencies aligned.",
+    "platform": "Review the builder and static libraries with the next Node release.",
+    "historical": "Inspect the original build. Compare with fresh builders separately.",
+    "not-applicable": "Recheck if evidence changes or the decision expires.",
 }
 
 
@@ -120,19 +128,28 @@ def decision_summary(result):
         return ["### Linux assessment unavailable", result["error"] + ". Keep open reviews pending.", ""]
     counts = result["counts"]
     lines = ["### Linux assessment", "",
-             " · ".join(f"{name} {counts.get(name, 0)}" for name in (*triage.DECISIONS, "review")),
-             "Counts group each advisory by scope, package and installed version. Raw matches remain below.", ""]
-    for scope in triage.SCOPES:
-        rows = [f for f in result["findings"] if f["scope"] == scope]
-        if rows:
-            lines.append(f"- **{scope}** {len(rows)} matches. {ACTIONS[scope]}")
-    tar = [f for f in result["findings"] if f["scope"] == "npm" and f["package"] == "tar"]
+             " · ".join(f"{name} {counts.get(name, 0)}" for name in (*triage.DECISIONS, "review")), "",
+             "Each finding appears once. Several installed versions or APKs can share an advisory ID.", "",
+             "| Category | Findings | Distinct IDs | Next step |", "| --- | ---: | ---: | --- |"]
+    for name in triage.CATEGORIES:
+        group = result["categories"][name]
+        detail = ", ".join(f"{v} {k}" for k, v in sorted(group["counts"].items()))
+        label = group["total"]
+        if detail and name not in triage.DECISIONS:
+            label = f"{label} ({detail})" if len(group["counts"]) > 1 else detail
+        action = GUIDANCE[name] if group["total"] else "—"
+        lines.append(f"| {name} | {label} | {group['distinct_ids']} | {action} |")
+    lines.append("")
+    findings = result["findings"]
+    if counts.get("confirmed"):
+        lines.append("**Confirmed Linux impact requires attention now.**")
+    tar = [f for f in findings if f["category"] == "upstream" and f["scope"] == "npm" and f["package"] == "tar"]
     if tar:
         versions = ", ".join(code(v) for v in sorted({f["version"] for f in tar}))
         lines.append(f"- **Prioritize npm tar** {versions} ({len(tar)} matches). "
-                     "Check archive handling and the dependency in each upstream Node distribution.")
-    reviewed = [f for f in result["findings"] if "review" in f]
-    reviewed.sort(key=lambda f: f["decision"] != "confirmed")
+                     "Check archive handling and verify the fix in the next bundled npm tree.")
+    reviewed = [f for f in findings if "review" in f and f["decision"] != "not-applicable"]
+    reviewed.sort(key=lambda f: (f["decision"] != "confirmed", "invalidated" not in f, f["review"]["expires"]))
     for item in reviewed[:30]:
         rule = item["review"]
         state = "review again (" + item["invalidated"] + ")" if "invalidated" in item else item["decision"]
@@ -140,20 +157,72 @@ def decision_summary(result):
                      f"{code(item['advisory'])} · expires {rule['expires']} UTC · {code(rule['reason'])}")
     if len(reviewed) > 30:
         lines.append("See the report for the remaining assessments.")
+    exclusions = [f["review"]["expires"] for f in findings if f["decision"] == "not-applicable"]
+    if exclusions:
+        lines.append(f"- Earliest reviewed exclusion expires {min(exclusions)} UTC.")
     if result["unmatched"]:
         lines.append(f"- {len(result['unmatched'])} review records did not match this snapshot. "
                      "Check source coverage and remove obsolete decisions through review.")
     return lines + [""]
 
 
+def alpine_summary(packages):
+    """Combine identical rows across architectures without losing historical scope."""
+    builders = {(p["package"], p["arch"]): p["installed"] for p in packages if p["scope"] == "builder"}
+    matches = defaultdict(set)
+    for p in packages:
+        if p["status"] != "review":
+            continue
+        current = builders.get((p["package"], p["arch"]), "unknown") if p["scope"] == "build-tool" else ""
+        key = (p["tag"], p["scope"], p["package"], p["installed"], p["origin"], p["mapping"],
+               tuple(f["fixed"] for f in p["fixes"]), current)
+        matches[key].add(p["arch"])
+    lines = []
+    for key, arches in sorted(matches.items())[:30]:
+        tag, scope, name, version, origin, mapping, fixes, current = key
+        row = (f"- {code(tag)} {code('/'.join(sorted(arches)))} {code(scope)} {code(name)} "
+               f"{code(version)} → {code(', '.join(fixes))} via {code(origin)} ({code(mapping)})")
+        lines.append(row + (f" · fresh builder {code(current)}" if current else ""))
+    return lines
+
+
+def bundled_npm_summary(report):
+    """Compare npm trees. Only combine targets when versions and installed paths agree."""
+    names = ("npm", "tar", "pacote")
+    root = "lib/node_modules/npm"
+    installed = defaultdict(set)
+    for package in report["sources"]["npm"]["packages"]:
+        if package["name"] not in names:
+            continue
+        for loc in package["locations"]:
+            path = loc["path"]
+            if path == root or path.startswith(root + "/node_modules/"):
+                installed[loc["tag"], loc["arch"]].add((package["name"], package["version"], path))
+    groups = defaultdict(set)
+    for p in maintained(report):
+        tree = tuple(sorted(installed[p["tag"], p["arch"]]))
+        groups[p["tag"], tree].add(p["arch"])
+    lines = ["### Bundled npm tree", "",
+             "Includes nested copies. A dash means no recorded version. Check paths in the report before closing a review.",
+             "", "| Package | Arch | npm | tar | pacote |", "| --- | --- | --- | --- | --- |"]
+    for (tag, tree), arches in sorted(groups.items()):
+        row = [code(tag), code("/".join(sorted(arches)))]
+        for name in names:
+            versions = sorted({v for n, v, _ in tree if n == name})
+            row.append(", ".join(map(code, versions)) or "—")
+        lines.append("| " + " | ".join(row) + " |")
+    return lines
+
+
 def summary(report):
     sources = report["sources"]
     lines = ["## Dependency review", "",
-             "Review leads only. Check the installed path, affected component and upstream conditions.",
+             "Check the installed path and advisory conditions before confirming impact.",
              f"Verified {len(report['packages'])} packages, reviewed {report['maintained']}. "
              f"Refresh by {code(report['valid_until'])}.",
              "Use the dependency-review artifact for full ranges, fixes, paths and evidence.", "",
              *decision_summary(report["triage"]),
+             "### Source coverage", "",
              "| Source | Review | Unknown | Other results |", "| --- | ---: | ---: | --- |"]
     for name, source in sources.items():
         counts = source["counts"]
@@ -174,7 +243,11 @@ def summary(report):
             replacement = f" → {code(p['replacement'])}" if p["replacement"] else ""
             lines.append(f"- {code(p['tag'])} {code(p['arch'])} {code(p['status'])}{replacement}")
 
-    lines += ["", "### Node and embedded libraries", "",
+    unversioned = sum("unversioned" in p for p in sources["alpine"]["packages"])
+    if unversioned:
+        lines.append(f"- SecDB lists unversioned entries for {unversioned} records. Review them manually.")
+    lines += ["", "<details><summary>Raw source matches and runtime versions, including reviewed exclusions</summary>",
+              "", "### Node and embedded libraries", "",
               "Check against [Node notices](https://nodejs.org/en/blog/vulnerability). "
               "A dash means missing runtime evidence. A newer same-major security release warrants review.",
               "", "| Package | Arch | Security release | OpenSSL | SQLite | libuv | V8 |",
@@ -186,15 +259,9 @@ def summary(report):
     lines += ["", "### Alpine", "",
               "Check the source package against the installed subpackage. Builder records describe today's image.",
               "The following lists show up to 30 matches per source."]
-    unversioned = sum("unversioned" in p for p in sources["alpine"]["packages"])
-    if unversioned:
-        lines.append(f"SecDB also lists unversioned entries for {unversioned} records. Review them manually.")
-    for p in [p for p in sources["alpine"]["packages"] if p["status"] == "review"][:30]:
-        fixed = ", ".join(f["fixed"] for f in p["fixes"])
-        lines.append(f"- {code(p['tag'])} {code(p['arch'])} {code(p['scope'])} {code(p['package'])} "
-                     f"{code(p['installed'])} → {code(fixed)} via {code(p['origin'])} ({code(p['mapping'])})")
+    lines += alpine_summary(sources["alpine"]["packages"])
 
-    lines += ["", "### Installed npm packages", "",
+    lines += ["", *bundled_npm_summary(report), "", "### Installed npm packages", "",
               "Range matches can span several paths. A GHSA and its CVE are counted together."]
     for p in [p for p in sources["npm"]["packages"] if p["status"] == "review"][:30]:
         by_tag = defaultdict(set)
@@ -202,9 +269,8 @@ def summary(report):
             by_tag[loc["tag"]].add(loc["arch"])
         targets = ", ".join(code(tag + " " + "/".join(sorted(arches))) for tag, arches in sorted(by_tag.items()))
         lines.append(f"- {code(p['name'] + '@' + p['version'])} on {targets} "
-                     f"({len(p['advisories'])} advisories, {len(p['uncertain'])} unclear ranges)")
-    lines += ["", "### Next steps", ""]
-    lines.extend(f"- **{name}** {action}" for name, action in ACTIONS.items())
+                     f"(advisories {len(p['advisories'])}, unclear ranges {len(p['uncertain'])})")
+    lines += ["", "</details>"]
     return "\n".join(lines) + "\n"
 
 

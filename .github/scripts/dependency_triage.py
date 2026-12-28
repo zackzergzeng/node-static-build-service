@@ -10,8 +10,11 @@ from node_metadata import read_json
 
 REVIEWS = Path(__file__).with_name("dependency-reviews.json")
 KEY = ("scope", "package", "version", "advisory")
-SCOPES = ("node", "npm", "static", "build-tool", "builder")
 DECISIONS = ("confirmed", "tracking", "not-applicable")
+CATEGORIES = ("confirmed", "upstream", "platform", "historical", "not-applicable")
+BY_SCOPE = {"node": "upstream", "npm": "upstream", "static": "platform",
+            "build-tool": "historical", "builder": "platform"}
+SCOPES = tuple(BY_SCOPE)
 
 
 def rules(data):
@@ -69,6 +72,19 @@ def canonical(data):
     return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def categorize(findings):
+    """Annotate the report only after evaluating each exact decision and its expiry."""
+    groups = {name: [] for name in CATEGORIES}
+    for item in findings:
+        decision = item["decision"]
+        category = decision if decision in ("confirmed", "not-applicable") else BY_SCOPE[item["scope"]]
+        item["category"] = category
+        groups[category].append(item)
+    return {name: {"total": len(rows), "counts": dict(Counter(row["decision"] for row in rows)),
+                   "distinct_ids": len({row["advisory"] for row in rows})}
+            for name, rows in groups.items()}
+
+
 def assess(report, today, reviews):
     """Group repeated locations without letting a new target inherit a prior decision."""
     grouped = defaultdict(list)
@@ -99,7 +115,8 @@ def assess(report, today, reviews):
                 finding["decision"] = rule["decision"]
         findings.append(finding)
 
-    return {"platform": "linux", "findings": findings,
+    categories = categorize(findings)
+    return {"platform": "linux", "findings": findings, "categories": categories,
             "counts": dict(Counter(f["decision"] for f in findings)),
             "unmatched": [reviews[k] for k in sorted(reviews.keys() - grouped.keys())]}
 
