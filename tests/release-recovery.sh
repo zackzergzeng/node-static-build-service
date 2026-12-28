@@ -252,11 +252,22 @@ NODE_VERSION="$other" GITHUB_OUTPUT="$tmp/other" FAIL_UPLOAD="$other_archive.sha
 echo "ok  a failed second publisher cannot suppress another version's signing input"
 
 # The real plan step must keep a repair out of the compile matrix.
+# Stub only the external platform lookup in the copied fixture.
+mv .github/scripts/check-platform-updates.py .github/scripts/fixture_platform.py
+cat > .github/scripts/check-platform-updates.py <<'PY'
+import os
+import fixture_platform as review
+
+assert "GITHUB_TOKEN" not in os.environ and "GH_TOKEN" not in os.environ
+review.check = lambda: int(os.environ.get("PLATFORM_STATUS", "0"))
+review.main()
+PY
 printf '[{"version":"%s","files":["src"]},{"version":"%s","files":["src"]}]\n' \
   "$version" "$other" > "$tmp/index.json"
 run_decide() (
   export REPO_PRIVATE=false NODE_VERSION='' MAJOR_INPUT=all DEFAULT_BRANCH=main GITHUB_EVENT_NAME=schedule
   export GITHUB_REF=refs/heads/main GITHUB_OUTPUT="$tmp/plan" RUNNER_TEMP="$tmp"
+  export GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-$tmp/summary}"
   : > "$GITHUB_OUTPUT"
   # Inject just the fixture index into the regular release CLI.
   # shellcheck disable=SC2329  # Invoked by the sourced workflow step.
@@ -290,6 +301,15 @@ sed -n 's/^releases=//p' "$tmp/plan" | jq -e --arg v "$other" '
   ([.[] | select(.version=="v26.0.0") | .arch] == ["x64","arm64"])
 ' >/dev/null
 echo "ok  a mixed plan builds only the new version and repairs the partial release independently"
+
+PLATFORM_STATUS=2 GITHUB_STEP_SUMMARY="$tmp/held" run_decide > "$tmp/plan.log" 2>&1
+grep -Fxq 'has_work=false' "$tmp/plan"
+grep -Fxq 'versions=[]' "$tmp/plan"
+grep -Fxq "finalize=[\"$other\"]" "$tmp/plan"
+grep -Fxq "releases=[{\"version\":\"$other\",\"arch\":\"x64\",\"repair\":true}]" "$tmp/plan"
+grep -Fq 'v26.0.0 x64","v26.0.0 arm64"]' "$tmp/plan"
+grep -Fq 'Builds on hold' "$tmp/held"
+echo "ok  platform changes defer both new builds without losing unrelated repairs"
 
 # Recovery metadata never flows into the publish/sign matrix. A failed
 # release is deferred while unrelated repairs and existing errors survive.

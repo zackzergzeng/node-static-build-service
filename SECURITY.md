@@ -101,6 +101,11 @@ also hosts unofficial Linux x64 and ARM64 builds. See the
   It never imports artifacts, logs or signing approvals from another run.
   Review the original commit before retrying failed jobs. A manual
   `rebuild_after_review` dispatch still has to pass all publication checks.
+- Before compiling a new hosted release, the planner drops the repository
+  token and compares the pinned platform with the multi-architecture Alpine
+  index, APK revisions, support dates and musl fixes. A change or incomplete
+  check defers fresh builds. External data cannot add targets or change pins.
+  Review platform changes through a PR and start a new run on the merged commit.
 - Run `bash release.sh` on a trusted Linux host with a dedicated data
   directory and image. Only use `--existing` with your own trusted outputs.
   The host snapshots the archive, verifies it offline, and pins its digest
