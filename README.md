@@ -680,6 +680,15 @@ versions and a per-architecture comparison of historical and current tools.
 Incomplete sources and missing ranges remain visible above the details.
 Categories never approve or dismiss findings.
 
+When Node ships an update, use **Bundled npm tree** to compare the installed
+`npm`, `tar` and `pacote` versions, including nested copies. Architectures
+share a row only if these versions and their paths match. Check each advisory
+against the new `locations`. Missing data cannot establish a fix.
+
+While waiting for upstream fixes, run installs in isolated, low-privilege
+jobs without publishing credentials. Runtime-only deployments can omit npm
+and npx after verifying the full download. Keep the applicable license files.
+
 #### Record a Linux assessment
 
 `triage.findings` groups each advisory by scope, package and exact version.

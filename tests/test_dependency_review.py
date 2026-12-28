@@ -143,6 +143,27 @@ class ReportTests(unittest.TestCase):
         self.assertIn("fresh builder `1-r2`", combined)
         self.assertEqual([p["installed"] for p in tools], ["1-r1", "1-r1"])
 
+    def test_bundled_npm_table_keeps_nested_paths_and_architectures_separate(self):
+        root = "lib/node_modules/npm/node_modules/"
+        extra = [
+            {"name": "tar", "version": "7.0.0", "path": root + "tar"},
+            {"name": "pacote", "version": "19.0.2", "path": root + "pacote"},
+            {"name": "pacote", "version": "20.0.1", "path": root + "other/node_modules/pacote"},
+            {"name": "tar", "version": "1.0.0", "path": "lib/node_modules/corepack/node_modules/tar"}]
+        for target in self.input["packages"]:
+            target["installed"].extend(extra)
+        result = self.run_review()
+        rows = report.bundled_npm_summary(result)
+        self.assertIn("| `node-v26.1.0` | `arm64/x64` | `11.1.0` | `7.0.0` | `19.0.2`, `20.0.1` |", rows)
+        self.assertIn("### Bundled npm tree", report.summary(result))
+        self.input["packages"][0]["installed"].append(
+            {"name": "tar", "version": "7.0.0", "path": root + "other/node_modules/tar"})
+        rows = report.bundled_npm_summary(self.run_review())
+        self.assertEqual(sum("node-v26.1.0" in line for line in rows), 2)
+        self.assertNotIn("arm64/x64", "\n".join(rows))
+        result["sources"]["npm"]["packages"].clear()
+        self.assertIn("| `node-v26.1.0` | `arm64/x64` | — | — | — |", report.bundled_npm_summary(result))
+
 
 class AssessmentTests(unittest.TestCase):
     def setUp(self):
@@ -185,7 +206,9 @@ class AssessmentTests(unittest.TestCase):
             self.assertEqual(sum(v["total"] for v in categories.values()), 4)
             self.assertEqual(categories["upstream"]["distinct_ids"], 2)
             self.assertEqual(categories["upstream"]["total"], 4 if decision == "tracking" else 3)
-            self.assertIn("Prioritize npm tar", "\n".join(report.decision_summary(result)))
+            text = "\n".join(report.decision_summary(result))
+            self.assertIn("Prioritize npm tar", text)
+            self.assertIn("4 (3 review, 1 tracking)" if decision == "tracking" else "| 3 review |", text)
             self.assertEqual(len(self.npm["advisories"]), 2)
         self.sources["npm"]["packages"].clear()
         self.assertEqual(self.assess()["unmatched"], [self.rule])

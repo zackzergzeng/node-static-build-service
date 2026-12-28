@@ -134,7 +134,9 @@ def decision_summary(result):
     for name in triage.CATEGORIES:
         group = result["categories"][name]
         detail = ", ".join(f"{v} {k}" for k, v in sorted(group["counts"].items()))
-        label = f"{group['total']} ({detail})" if detail and name not in triage.DECISIONS else group["total"]
+        label = group["total"]
+        if detail and name not in triage.DECISIONS:
+            label = f"{label} ({detail})" if len(group["counts"]) > 1 else detail
         action = GUIDANCE[name] if group["total"] else "—"
         lines.append(f"| {name} | {label} | {group['distinct_ids']} | {action} |")
     lines.append("")
@@ -181,6 +183,34 @@ def alpine_summary(packages):
         row = (f"- {code(tag)} {code('/'.join(sorted(arches)))} {code(scope)} {code(name)} "
                f"{code(version)} → {code(', '.join(fixes))} via {code(origin)} ({code(mapping)})")
         lines.append(row + (f" · fresh builder {code(current)}" if current else ""))
+    return lines
+
+
+def bundled_npm_summary(report):
+    """Compare npm trees. Only combine targets when versions and installed paths agree."""
+    names = ("npm", "tar", "pacote")
+    root = "lib/node_modules/npm"
+    installed = defaultdict(set)
+    for package in report["sources"]["npm"]["packages"]:
+        if package["name"] not in names:
+            continue
+        for loc in package["locations"]:
+            path = loc["path"]
+            if path == root or path.startswith(root + "/node_modules/"):
+                installed[loc["tag"], loc["arch"]].add((package["name"], package["version"], path))
+    groups = defaultdict(set)
+    for p in maintained(report):
+        tree = tuple(sorted(installed[p["tag"], p["arch"]]))
+        groups[p["tag"], tree].add(p["arch"])
+    lines = ["### Bundled npm tree", "",
+             "Includes nested copies. A dash means no recorded version. Check paths in the report before closing a review.",
+             "", "| Package | Arch | npm | tar | pacote |", "| --- | --- | --- | --- | --- |"]
+    for (tag, tree), arches in sorted(groups.items()):
+        row = [code(tag), code("/".join(sorted(arches)))]
+        for name in names:
+            versions = sorted({v for n, v, _ in tree if n == name})
+            row.append(", ".join(map(code, versions)) or "—")
+        lines.append("| " + " | ".join(row) + " |")
     return lines
 
 
@@ -231,7 +261,7 @@ def summary(report):
               "The following lists show up to 30 matches per source."]
     lines += alpine_summary(sources["alpine"]["packages"])
 
-    lines += ["", "### Installed npm packages", "",
+    lines += ["", *bundled_npm_summary(report), "", "### Installed npm packages", "",
               "Range matches can span several paths. A GHSA and its CVE are counted together."]
     for p in [p for p in sources["npm"]["packages"] if p["status"] == "review"][:30]:
         by_tag = defaultdict(set)
@@ -239,7 +269,7 @@ def summary(report):
             by_tag[loc["tag"]].add(loc["arch"])
         targets = ", ".join(code(tag + " " + "/".join(sorted(arches))) for tag, arches in sorted(by_tag.items()))
         lines.append(f"- {code(p['name'] + '@' + p['version'])} on {targets} "
-                     f"({len(p['advisories'])} advisories, {len(p['uncertain'])} unclear ranges)")
+                     f"(advisories {len(p['advisories'])}, unclear ranges {len(p['uncertain'])})")
     lines += ["", "</details>"]
     return "\n".join(lines) + "\n"
 
