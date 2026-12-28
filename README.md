@@ -136,10 +136,30 @@ It also checks the [support dates](https://alpinelinux.org/releases/) of
 both `main` and `community`. Builder tools such as `tini` and `github-cli`
 come from `community`, which can reach end of support earlier. With `--check`,
 exit code 1 means an incomplete check, 2 means different pins, and 3 means
-support ended for at least one repository. The daily release audit includes
-an advisory summary. No option automatically installs a new version.
+support ended for at least one repository. No option automatically installs a new version.
 APK signature verification still takes place in the image build. Review
 other libraries separately and test the binaries before updating defaults.
+
+**Before a hosted release**, open **Plan pinned versions** in the workflow
+summary. For each Node line with a pending build, compare the last registered
+release with the Dockerfile pins and candidates on the pinned Alpine branch.
+The summary also shows the latest stable branch and selected tool versions
+in both APK indexes. Those are candidates. The actual packages are recorded
+at build time.
+
+- Matching pins and supported repositories allow automatic builds. A pin
+  difference, expired support or incomplete platform check holds new builds
+  before compilation. The audit reports excluded targets as failures. Repairs
+  for unrelated versions can still proceed.
+- Review changes with the next upstream Node release. Test both architectures
+  with an exact `node_version` and candidate overrides, then merge approved
+  Dockerfile and license updates through a PR. Start a **new** run on `main`
+  with `node_version` blank or wait for the daily run. A retry on an older
+  commit still uses its old pins. For transient lookup failures, retry once
+  the data is available.
+- With no new build due, the scheduled check reports changes without
+  holding repairs. PRs, non-default branches and exact-version tests stay
+  build-only. `rebuild_after_review` cannot bypass the platform check.
 
 For Compose, copy the variables you need from [`.env.example`](.env.example)
 into a local `.env` file and uncomment them. Keep the two pins compatible.
@@ -778,8 +798,9 @@ workflow** on `main`. The run summary links to the relevant build and releases.
   branch. It checks the highest recorded revision of each source until its
   explicit retirement. The summary lists migration targets. Every historical
   release retains its ID, tag, asset, signature and provenance checks.
-  Routine image and package updates stay in the daily summary. An unavailable
-  vendor feed leaves recovery unconfirmed.
+  Routine changes appear in the daily summary. A pending build held for
+  [platform review](#alpine-and-musl-security-updates) also raises a build
+  failure. An unavailable vendor feed leaves recovery unconfirmed.
 
 By default only the read-only check runs. In [notification settings](https://github.com/settings/notifications),
 choose **System → Actions → Email** and optionally **Only notify for failed

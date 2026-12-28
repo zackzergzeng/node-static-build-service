@@ -56,7 +56,7 @@ jobs:
     name: Plan pinned versions
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -155,6 +155,13 @@ jobs:
             bash .github/scripts/node-release.sh plan "${args[@]}" > "$list"
             if [[ "${CHECK_RECOVERY:-false}" == true && -s "$list" ]]; then
               python3 -B .github/scripts/release_recovery.py "$list" "$errors"
+            fi
+            # Check fresh hosted builds even after a manual recovery review.
+            # Never pass the repository token to Buildx or the upstream checks.
+            unset GH_TOKEN GITHUB_TOKEN
+            if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" &&
+                  ( -s "$list" || "$GITHUB_EVENT_NAME" == schedule ) ]]; then
+              python3 -B .github/scripts/check-platform-updates.py --plan "$list" "$repairs" "$errors"
             fi
           fi
           releases="$(jq -Rsc --rawfile repairs "$repairs" '
@@ -388,25 +395,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check Alpine image and musl updates
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          status=0
-          python3 -B .github/scripts/check-platform-updates.py --check > "$RUNNER_TEMP/platform-review" || status=$?
-          {
-            echo '### Alpine and musl'
-            echo '```'
-            cat "$RUNNER_TEMP/platform-review"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          case "$status" in
-            0) echo "Checked the current Alpine and musl pins." ;;
-            2) echo "::warning::Review the updated platform pins in the run summary before rebuilding." ;;
-            3) echo "::warning::Alpine repository support has ended. See the platform review in the summary." ;;
-            *) echo "::warning::Alpine update information unavailable. Check the indexes manually." ;;
-          esac
       - name: Explain recovery for this release attempt
         if: ${{ !cancelled() && (needs.release.result == 'failure' || needs.finalize.result == 'failure') }}
         run: |

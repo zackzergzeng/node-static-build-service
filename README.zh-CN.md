@@ -92,8 +92,20 @@ python3 -B .github/scripts/check-platform-updates.py --alpine 3.25
 对应分支的 musl 修复记录。它还核对 `main` 和 `community` 的[支持期限](https://alpinelinux.org/releases/)。
 构建工具 `tini`、`github-cli` 等来自 `community`，支持期可能更短。`--check` 返回 1 表示检查未完成，
 2 表示候选配置有变化，3 表示至少一个仓库已过支持期。`--latest` 只查询当前稳定分支。
-每日巡检会写入更新提示，版本仍由维护者审核。镜像构建时由 apk 验签。
+检查不会改动版本。镜像构建时由 apk 验签。
 其他依赖需要单独检查，升级默认版本前应试编译并验收。
+
+**正式发布前**，在工作流摘要的 **Plan pinned versions** 查看各条待构建 Node 维护线
+上次登记的发布版本、Dockerfile 固定值和对应 Alpine 分支的候选值。摘要还列出最新稳定分支和
+两个架构软件源中的构建工具版本。实际安装版本以构建记录为准。
+
+- 固定值匹配且软件源仍受支持时自动构建。镜像摘要或 musl 修订变化、支持期结束、
+  平台检查不完整时，先暂停新包的编译。审计作业会把暂停的目标报告为失败，其他版本仍可修复附件。
+- 等 Node 官方发新版时一并评估平台更新。先用精确的 `node_version` 和候选配置做双架构试编译，
+  再通过 PR 合并确认过的 Dockerfile 和许可变更。随后在 `main` 上**新建一次运行**，
+  留空 `node_version`，或等下次定时任务。重跑旧提交仍会使用旧配置。数据源临时失败时可在恢复后重试。
+- 没有待构建的新包时，定时检查只提示，不阻止附件修复。PR、非默认分支和精确版本试编译均不发布。
+  手动选择 `rebuild_after_review` 也要通过平台检查。
 
 直接用 Docker 时将 `--build-arg ALPINE_VERSION=...` 和 `--build-arg MUSL_VERSION=...`
 传给 `docker build`。用 `docker buildx imagetools inspect alpine:3.25` 查询索引摘要。
@@ -630,7 +642,8 @@ python3 -B .github/scripts/sign-node.py audit --components "$out/components.json
 - Alpine 仓库停止支持或缺少 musl 安全修复时告警。构建环境检查 `main` 和
   `community`。已发布的静态包按清单中记录的 Alpine 分支检查 `main` 的 musl
   修复记录。每个源码版本检查已登记的最高修订，直到明确退役。摘要会列出迁移目标。
-  所有历史版本仍保留 ID、标签、附件、签名和来源证明检查。常规镜像和软件包更新只进每日摘要。
+  所有历史版本仍保留 ID、标签、附件、签名和来源证明检查。常规更新会写入每日摘要。
+  若[平台预检](#更新-alpine-和-musl)暂停了待构建的新包，也会触发构建失败告警。
   上游数据不可用时不会关闭已有告警。
 
 默认只运行只读检查。想接收邮件，请在[个人通知设置](https://github.com/settings/notifications)
