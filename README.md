@@ -659,6 +659,27 @@ on it. [Release health](#release-health-alerts) reads the results separately.
 | Node and embedded dependencies | Compare the [security notices](https://nodejs.org/en/blog/vulnerability) with the [structured ranges](https://github.com/nodejs/security-wg/blob/main/vuln/core/index.json) and same-major security releases. Check OpenSSL, SQLite, libuv and V8 against runtime evidence. Host updates cannot replace embedded code. |
 | Installed npm tree | Check the paths in `locations` for npm (including npx), Corepack and nested dependencies. The [GitHub Advisory Database](https://github.com/advisories) receives batches of package names. The runner uses its own npm semver library to check versions locally. Verify affected usage and prefer an upstream Node fix. |
 
+#### Reading the maintenance categories
+
+The summary assigns each finding to one category after checking its evidence
+and expiry. The same advisory can match several APKs or installed versions.
+The **Distinct IDs** column counts each ID once per category.
+
+| Category | How to use it |
+| --- | --- |
+| `confirmed` | Address a confirmed Linux impact first, regardless of scope. Release health still uses the reviewed decision. |
+| `upstream` | Follow official Node releases for Node and the installed npm tree. Verify the actual bundled versions before recording a fix. |
+| `platform` | Review fresh builder and static library matches with the next Node release. |
+| `historical` | Inspect tools from the original build. A different version in today's builder does not change that record. |
+| `not-applicable` | Retain reviewed exclusions until evidence changes or the decision expires. |
+
+In `dependency-review.json`, filter `triage.findings` by `category`.
+`triage.categories` gives the total, decision counts and distinct IDs per
+category when assessment succeeds. Expand the raw source details for package
+versions and a per-architecture comparison of historical and current tools.
+Incomplete sources and missing ranges remain visible above the details.
+Categories never approve or dismiss findings.
+
 #### Record a Linux assessment
 
 `triage.findings` groups each advisory by scope, package and exact version.

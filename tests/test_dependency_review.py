@@ -85,6 +85,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn("retired", text)
         self.assertIn("v26.1.0", text)
         self.assertIn("Incomplete npm data", text)
+        self.assertLess(text.index("Incomplete npm data"), text.index("<details>"))
+        self.assertNotIn("Act on the confirmed", text)
 
     def test_source_deadline_isolated_and_timer_restored(self):
         handler = signal.getsignal(signal.SIGALRM)
@@ -119,7 +121,27 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(output.read_text(), "impact=none\ncoverage=incomplete\n")
         self.assertEqual(source.read_bytes(), self.raw())
         self.assertIn("Verified 2 packages", summary.read_text())
-        self.assertEqual(json.loads((self.temp / "dependency-review.json").read_bytes())["maintained"], 2)
+        saved = json.loads((self.temp / "dependency-review.json").read_bytes())
+        self.assertEqual(saved["maintained"], 2)
+        self.assertEqual(set(saved["triage"]["categories"]), set(triage.CATEGORIES))
+
+    def test_historical_tool_comparison_is_per_architecture_and_keeps_the_original(self):
+        def row(arch, scope, installed):
+            return dict(arch=arch, scope=scope, installed=installed, package="tool", origin="source",
+                        mapping="exact", fixes=[{"fixed": "1-r2"}], status="review",
+                        tag="builder" if scope == "builder" else "node-v26.1.0")
+        tools = [row(arch, "build-tool", "1-r1") for arch in ("x64", "arm64")]
+        current = [dict(row("arm64", "builder", "1-r2"), status="no-newer-fix")]
+        lines = report.alpine_summary(tools + current)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(any("`x64`" in line and "fresh builder `unknown`" in line for line in lines))
+        self.assertTrue(any("`arm64`" in line and "fresh builder `1-r2`" in line for line in lines))
+        current.append(dict(current[0], arch="x64"))
+        combined, = report.alpine_summary(tools + current)
+        self.assertIn("`arm64/x64`", combined)
+        self.assertIn("`1-r1`", combined)
+        self.assertIn("fresh builder `1-r2`", combined)
+        self.assertEqual([p["installed"] for p in tools], ["1-r1", "1-r1"])
 
 
 class AssessmentTests(unittest.TestCase):
@@ -159,15 +181,42 @@ class AssessmentTests(unittest.TestCase):
             self.rule["decision"] = decision
             result = self.assess()
             self.assertEqual(result["counts"], {decision: 1, "review": 3})
+            categories = result["categories"]
+            self.assertEqual(sum(v["total"] for v in categories.values()), 4)
+            self.assertEqual(categories["upstream"]["distinct_ids"], 2)
+            self.assertEqual(categories["upstream"]["total"], 4 if decision == "tracking" else 3)
             self.assertIn("Prioritize npm tar", "\n".join(report.decision_summary(result)))
             self.assertEqual(len(self.npm["advisories"]), 2)
         self.sources["npm"]["packages"].clear()
         self.assertEqual(self.assess()["unmatched"], [self.rule])
 
+    def test_only_active_explicit_decisions_override_the_scope(self):
+        for decision, category in (("confirmed", "confirmed"), ("tracking", "upstream"),
+                                   ("not-applicable", "not-applicable")):
+            self.rule["decision"] = decision
+            result = self.assess()
+            item, = result["findings"]
+            self.assertEqual(item["category"], category)
+            self.assertEqual(item["evidence_sha256"], self.rule["evidence_sha256"])
+            self.assertEqual(result["categories"][category],
+                             {"counts": {decision: 1}, "total": 1, "distinct_ids": 1})
+            text = "\n".join(report.decision_summary(result))
+            self.assertEqual("Prioritize npm tar" in text, decision == "tracking")
+            self.assertEqual("Confirmed Linux impact" in text, decision == "confirmed")
+            self.assertEqual(self.advisory["ghsa"] in text, decision != "not-applicable")
+            self.assertIn(self.rule["expires"], text)
+            with patch.dict(self.advisory, fixed="3.1.3"):
+                changed = self.assess()
+            self.assertEqual(changed["categories"]["confirmed"]["total"], 0)
+            self.assertEqual(changed["categories"]["not-applicable"]["total"], 0)
+            self.assertEqual(changed["categories"]["upstream"]["counts"], {"review": 1})
+            self.assertIn("review again (changed)", "\n".join(report.decision_summary(changed)))
+
     def test_expiry_and_changes_reopen_the_review(self):
         def invalidated(reason):
             row, = self.assess()["findings"]
             self.assertEqual((row["decision"], row["invalidated"]), ("review", reason))
+            self.assertEqual(row["category"], "upstream")
         self.today = date(2027, 1, 8)
         invalidated("expired")
         self.today = date(2026, 12, 24)
@@ -198,6 +247,18 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual(len(findings), 6)
         self.assertEqual({f["scope"] for f in findings}, set(triage.SCOPES))
         self.assertEqual(len({f["evidence_sha256"] for f in findings}), 6)
+        groups = triage.assess(self.data, self.today, {})["categories"]
+        self.assertEqual(groups["upstream"]["total"], 3)
+        self.assertEqual(groups["platform"], {"counts": {"review": 2}, "total": 2, "distinct_ids": 1})
+        self.assertEqual(groups["historical"]["total"], 1)
+        historical = next(f for f in findings if f["scope"] == "build-tool")
+        rule = {k: historical[k] for k in (*triage.KEY, "evidence_sha256")}
+        confirmed = triage.rules([dict(self.rule, **rule, decision="confirmed")])
+        result = triage.assess(self.data, self.today, confirmed)
+        self.assertEqual(result["categories"]["confirmed"]["total"], 1)
+        self.assertEqual(result["categories"]["historical"]["total"], 0)
+        self.assertEqual(report.dependency_health.signal(dict(self.data, triage=result))["impact"], "confirmed")
+        self.assertIn("**confirmed** `build-tool`", "\n".join(report.decision_summary(result)))
 
     def test_failed_classification_preserves_source_results(self):
         with patch.object(triage, "read_json", side_effect=ValueError("untrusted details")):
