@@ -19,6 +19,8 @@ from node_metadata import parse_json, read_json
 from node_release_inventory import REPOSITORY
 from platform_security import READ_ERRORS
 
+REMINDER_DAYS = 7
+
 ACTIONS = {
     "builder": "Check the builder and review platform updates with the next Node release.",
     "build-tool": "Review historical build use. A tool match alone does not imply exposure in Node.",
@@ -123,6 +125,32 @@ def code(value):
     return "`" + re.sub(r"[^a-zA-Z0-9./:_@ +~,()-]", "?", str(value))[:120] + "`"
 
 
+def due_soon_or_expired(finding):
+    return "review_days_left" in finding and finding["review_days_left"] <= REMINDER_DAYS
+
+
+def due_reviews(result):
+    return sorted(filter(due_soon_or_expired, result["findings"]), key=lambda f: f["review_days_left"])
+
+
+def deadline_notice(due):
+    expired = sum(f["review_days_left"] <= 0 for f in due)
+    return (f"Dependency assessments due within {REMINDER_DAYS} UTC days ({len(due) - expired}) "
+            f"or expired ({expired}). Recheck the evidence before renewing decisions.")
+
+
+def days_left(days):
+    if days == 0:
+        return "expired today"
+    unit = "day" if abs(days) == 1 else "days"
+    return f"{abs(days)} {unit} " + ("left" if days > 0 else "overdue")
+
+
+def expiry_label(item):
+    left = f" ({days_left(item['review_days_left'])})" if "review_days_left" in item else ""
+    return f"{item['review']['expires']} UTC{left}"
+
+
 def decision_summary(result):
     if "error" in result:
         return ["### Linux assessment unavailable", result["error"] + ". Keep open reviews pending.", ""]
@@ -148,18 +176,33 @@ def decision_summary(result):
         versions = ", ".join(code(v) for v in sorted({f["version"] for f in tar}))
         lines.append(f"- **Prioritize npm tar** {versions} ({len(tar)} matches). "
                      "Check archive handling and verify the fix in the next bundled npm tree.")
-    reviewed = [f for f in findings if "review" in f and f["decision"] != "not-applicable"]
+    due = due_reviews(result)
+    if due:
+        lines += ["", "#### Review deadlines", "", deadline_notice(due), "",
+                  "| Scope | Package | Advisory | Recorded decision | Expires (UTC) | Time remaining | Reason |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        for item in due[:30]:
+            rule = item["review"]
+            lines.append(f"| {code(item['scope'])} | {code(item['package'] + '@' + item['version'])} | "
+                         f"{code(item['advisory'])} | {rule['decision']} | {rule['expires']} | "
+                         f"{days_left(item['review_days_left'])} | {code(rule['reason'])} |")
+        if len(due) > 30:
+            lines += ["", "See `triage.findings` in the report for the remaining deadlines."]
+        lines += ["", "Expired decisions return to `review`.", ""]
+    remaining = [f for f in findings if "review" in f and not due_soon_or_expired(f)]
+    reviewed = [f for f in remaining if f["decision"] != "not-applicable"]
     reviewed.sort(key=lambda f: (f["decision"] != "confirmed", "invalidated" not in f, f["review"]["expires"]))
     for item in reviewed[:30]:
         rule = item["review"]
         state = "review again (" + item["invalidated"] + ")" if "invalidated" in item else item["decision"]
         lines.append(f"- **{state}** {code(item['scope'])} {code(item['package'] + '@' + item['version'])} "
-                     f"{code(item['advisory'])} · expires {rule['expires']} UTC · {code(rule['reason'])}")
+                     f"{code(item['advisory'])} · expires {expiry_label(item)} · {code(rule['reason'])}")
     if len(reviewed) > 30:
         lines.append("See the report for the remaining assessments.")
-    exclusions = [f["review"]["expires"] for f in findings if f["decision"] == "not-applicable"]
+    exclusions = [f for f in remaining if f["decision"] == "not-applicable"]
     if exclusions:
-        lines.append(f"- Earliest reviewed exclusion expires {min(exclusions)} UTC.")
+        first = min(exclusions, key=lambda f: f["review"]["expires"])
+        lines.append(f"- Next remaining exclusion expires {expiry_label(first)}.")
     if result["unmatched"]:
         lines.append(f"- {len(result['unmatched'])} review records did not match this snapshot. "
                      "Check source coverage and remove obsolete decisions through review.")
@@ -288,6 +331,9 @@ def main(components, builders):
     if path := os.getenv("GITHUB_STEP_SUMMARY"):
         with open(path, "a", encoding="utf-8") as output:
             output.write(text)
+        if due := due_reviews(report["triage"]):
+            # Only generated counts enter the workflow command, never advisory text.
+            print("::warning::" + deadline_notice(due))
     else:
         print(text)
 
