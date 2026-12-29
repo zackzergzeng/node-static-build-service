@@ -113,6 +113,8 @@ def assess(report, today, reviews):
                 finding["invalidated"] = "changed"
             else:
                 finding["decision"] = rule["decision"]
+            if finding.get("invalidated") in (None, "expired"):
+                finding["review_days_left"] = (date.fromisoformat(rule["expires"]) - today).days
         findings.append(finding)
 
     categories = categorize(findings)

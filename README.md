@@ -734,6 +734,14 @@ installed path, target set or archive digest returns the finding to `review`.
 The original version match remains visible. Look at `triage.unmatched` before
 removing obsolete records. Missing data cannot establish a fix.
 
+The daily **Review deadlines** table and a single Actions warning flag
+matched decisions starting seven UTC calendar days before expiry. This
+includes exclusions. In `triage.findings`, `review_days_left` counts from
+the report date. Zero means the decision expired today and negative values
+count days overdue. Recheck the evidence before updating a decision by PR.
+Changed or future decisions already require review. A deadline alone neither
+opens a public issue nor blocks publication.
+
 To repeat the review from a trusted checkout on Linux, use a current
 authenticated GitHub CLI, Python 3.11+, GnuPG, Docker, Node.js and npm.
 Place current `x64.json` and `arm64.json` from the same run's

@@ -597,6 +597,12 @@ Node 发新版后，在 **Bundled npm tree** 表中核对实际安装的 `npm`�
 `review`。原始版本命中始终保留。清理旧记录前先检查 `triage.unmatched`，
 数据缺失时无法确认已经修复。
 
+从到期前 7 个 UTC 自然日起，日报在 **Review deadlines** 表中单列临期和过期结论，
+包括已判定不适用的记录。Actions 每次汇总提醒一次。`triage.findings` 中的
+`review_days_left` 从报告日期起算，0 表示当天已过期，负数表示已逾期的天数。
+请重新核对证据后再通过 PR 更新结论。证据变化或复核日期在未来时，仍需立即复核。
+单凭到期不会创建公开 Issue，也不会阻止发布。
+
 在 Linux 可信源码目录复查时，需要新版已认证的 GitHub CLI、Python 3.11+、
 GnuPG、Docker、Node.js 和 npm。从同一次运行的 `current-builder-<attempt>-<arch>`
 产物中将 `x64.json` 和 `arm64.json` 放到 `builders/`。缺少哪个架构的文件，

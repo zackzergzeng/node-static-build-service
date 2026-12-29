@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The daily [Linux assessment](README.md#record-a-linux-assessment)
+  highlights decisions due within seven UTC days and those already expired.
+  The report includes the time remaining and Actions emits one warning.
+  Deadlines alone do not trigger incidents or block publication.
+
 ### Changed
 
 - Hosted release planning compares the registered platform, Dockerfile pins

@@ -1,6 +1,8 @@
 """Report integration with no network, credentials, package execution or writes to GitHub."""
+from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 import signal
@@ -143,6 +145,28 @@ class ReportTests(unittest.TestCase):
         self.assertIn("fresh builder `1-r2`", combined)
         self.assertEqual([p["installed"] for p in tools], ["1-r1", "1-r1"])
 
+    def test_actions_warning_only_contains_counts_and_leaves_health_outputs_alone(self):
+        source = self.temp / "components.json"
+        source.write_bytes(self.raw())
+        result = self.run_review()
+        finding = dict(scope="npm", package="tar", version="1", advisory="GHSA-123",
+                       review=dict(decision="tracking", expires="2027-01-08", reason="A | %0A::error:: record"))
+        result["triage"]["findings"] = [
+            dict(finding, decision="review", invalidated="expired", review_days_left=0),
+            dict(finding, decision="tracking", review_days_left=5),
+            dict(finding, decision="tracking", review_days_left=8)]
+        triage.categorize(result["triage"]["findings"])
+        summary, output = self.temp / "summary", self.temp / "outputs"
+        with patch.dict(report.os.environ, GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output)), \
+                patch.object(report, "review", return_value=result), redirect_stdout(StringIO()) as log:
+            report.main(source, self.builders)
+        self.assertEqual(log.getvalue().splitlines(), [
+            "::warning::Dependency assessments due within 7 UTC days (1) or expired (1). "
+            "Recheck the evidence before renewing decisions."])
+        self.assertNotIn("A | %0A", summary.read_text())
+        self.assertLess(summary.read_text().index("expired today"), summary.read_text().index("5 days left"))
+        self.assertEqual(output.read_text(), "impact=none\ncoverage=incomplete\n")
+
     def test_bundled_npm_table_keeps_nested_paths_and_architectures_separate(self):
         root = "lib/node_modules/npm/node_modules/"
         extra = [
@@ -253,6 +277,36 @@ class AssessmentTests(unittest.TestCase):
                 invalidated("changed")
         self.npm["locations"].pop()
         invalidated("changed")
+
+    def test_deadline_window_and_expiry_use_the_report_utc_date(self):
+        for decision in triage.DECISIONS:
+            self.rule["decision"] = decision
+            for days, label in ((8, "8 days left"), (7, "7 days left"), (1, "1 day left"),
+                                (0, "expired today"), (-1, "1 day overdue"), (-2, "2 days overdue")):
+                with self.subTest(decision=decision, days=days):
+                    self.today = date(2027, 1, 8) - timedelta(days=days)
+                    result = self.assess()
+                    item, = result["findings"]
+                    self.assertEqual(item["review_days_left"], days)
+                    self.assertEqual(item["decision"], "review" if days <= 0 else decision)
+                    self.assertEqual(item["evidence_sha256"], self.rule["evidence_sha256"])
+                    text = "\n".join(report.decision_summary(result))
+                    self.assertIn(label, text)
+                    self.assertEqual("#### Review deadlines" in text, days <= 7)
+                    if days <= 7:
+                        self.assertEqual(text.count(self.rule["advisory"]), 1)
+                        self.assertIn(f"| {decision} | 2027-01-08 |", text)
+                        self.assertIn(self.rule["reason"], text)
+
+    def test_invalid_or_missing_evidence_does_not_get_an_upcoming_deadline(self):
+        self.today = date(2027, 1, 2)
+        for change, reason in (({"reviewed": "2027-01-03"}, "future"), ({"evidence_sha256": "f" * 64}, "changed")):
+            with patch.dict(self.rule, **change):
+                result = self.assess()
+            self.assertEqual(report.due_reviews(result), [])
+            self.assertIn(f"review again ({reason})", "\n".join(report.decision_summary(result)))
+        self.npm["locations"].clear()
+        self.assertEqual(report.due_reviews(self.assess()), [])
 
     def test_runtime_and_builder_matches_never_share_decisions(self):
         current = self.targets[0]
