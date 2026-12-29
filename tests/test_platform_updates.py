@@ -258,7 +258,54 @@ class PlatformAlertTests(unittest.TestCase):
         self.fail(url)
 
     def findings(self, repo=security.REPOSITORY):
-        return [(code, message) for code, message in security.platform_checks(repo, self.now) if code]
+        return [(code, message) for code, message in security.platform_checks(repo, self.now)
+                if code and code != "historical"]
+
+    def verify_only_line(self):
+        rules = Policy({"tracked_majors": [24, 26], "verify_only_majors": [22],
+                        "regression_version": "v26.13.1"}, retirements={"v26.15.0": "v26.15.1"})
+        security.policy.return_value = rules
+        self.records["node-v22.24.0"] = self.records["node-v26.15.0"]
+        self.fixes["3.22"]["1.2.5-r14"] = ["CVE-2026-77777"]
+        self.lifecycle["release_branches"][0]["eol_date"] = "2026-12-21"
+
+    def test_verify_only_and_retired_sources_keep_history_without_extra_vendor_requests(self):
+        self.verify_only_line()
+        self.records["node-v22.24.0-r2"] = self.records["node-v22.24.0"]
+        rows = list(security.platform_checks(security.REPOSITORY, self.now))
+        self.assertEqual(self.requests.call_count, 2)  # Alpine lifecycle and the builder's SecDB only.
+        self.assertEqual([code for code, _ in rows], ["", "historical", "historical"])
+        self.assertIn("node-v22.24.0-r2 (verify-only)", rows[1][1])
+        self.assertIn("support ended 2026-12-21", rows[1][1])
+        self.assertIn("No current musl comparison", rows[1][1])
+        self.assertIn("node-v26.15.0 (retired)", rows[2][1])
+        self.assertFalse(any(code == "historical" for code, _ in security.platform_checks("other/repo", self.now)))
+
+    def test_shared_platform_still_alerts_for_the_maintained_line(self):
+        self.verify_only_line()
+        self.records["node-v24.24.0"] = self.records["node-v22.24.0"]
+        rows = list(security.platform_checks(security.REPOSITORY, self.now))
+        self.assertEqual(self.requests.call_count, 3)
+        self.assertEqual([code for code, _ in rows], ["", "alpine", "musl", "historical", "historical"])
+        self.assertIn("(node-v24.24.0)", rows[2][1])
+        self.assertNotIn("node-v22", rows[2][1])
+        self.assertIn("Predates the 1.2.5-r14 musl security fix", rows[3][1])
+        self.errors.add("3.22")
+        self.assertEqual([code for code, _ in self.findings()], ["alpine", "unknown"])
+
+    def test_historical_revision_cannot_suppress_builder_or_current_revision_checks(self):
+        self.verify_only_line()
+        self.records["node-v22.24.0"] = {"alpine": "3.25", "musl": "1.2.6-r4"}
+        rows = list(security.platform_checks(security.REPOSITORY, self.now))
+        self.assertIn("Predates the 1.2.6-r6", rows[1][1])
+        self.assertEqual(self.findings(), [])
+        self.fixes["3.25"]["1.2.6-r8"] = ["CVE-2026-88888"]
+        alert, = self.findings()
+        self.assertIn("(builder, node-v26.15.1)", alert[1])
+        self.lifecycle = None
+        rows = list(security.platform_checks(security.REPOSITORY, self.now))
+        self.assertEqual([code for code, _ in rows], ["unknown", "musl", "historical", "historical"])
+        self.assertIn("support date unavailable", rows[-1][1])
 
     def test_no_alert_for_routine_updates_or_before_legacy_main_expires(self):
         self.assertEqual(self.findings(), [])

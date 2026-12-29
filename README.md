@@ -474,7 +474,7 @@ cannot receive another architecture later. Older mutable releases retain
 their existing metadata repair path.
 
 These tags are deliberately separate from the project's own semver tags such
-as `0.4.1`. Node builds preserve the repository's "Latest" release.
+as `0.5.0`. Node builds preserve the repository's "Latest" release.
 
 Without `PUBLISH_GITHUB_REPO`, artifacts stay under `$DATA_DIR/output`. A failed publish sends a webhook notification when
 `NOTIFY_WEBHOOK` is set and leaves local artifacts in place.
@@ -498,7 +498,7 @@ also record the Alpine and OpenSSL versions.
 
 Choose `arm64` for Linux AArch64 or `x64` for Linux x86-64. Download **all six
 files** for the same version and architecture. Extract the full source archive
-from a trusted release such as [build service 0.4.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.4.1),
+from a trusted release such as [build service 0.5.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.5.0),
 including the hidden `.github` directory. The
 verifier uses the retirement records in that copy. For the latest migration
 advice, use a reviewed checkout of `main`.
@@ -574,6 +574,12 @@ Set `regression_version` to an exact stable release in a tracked line.
 Keep the static `major` dropdown in [build-node.yml](.github/workflows/build-node.yml)
 in the same order as `tracked_majors`. CI checks this list and rejects invalid
 policies. Self-hosted `NODE_MAJOR` and custom dependency files remain independent.
+
+[Release health](#release-health-alerts) checks the [Node.js support schedule](https://github.com/nodejs/Release/blob/main/schedule.json)
+for each tracked major. Starting 30 UTC calendar days before the end date,
+Actions warns on each check until a maintainer updates the policy by PR.
+The date alone leaves builds, tracking and incident status unchanged.
+An unavailable or invalid schedule leaves recovery unconfirmed.
 
 To replace a statically linked library in an already published build, review
 the new image and library pins first. For a source version still at the head
@@ -803,12 +809,16 @@ workflow** on `main`. The run summary links to the relevant build and releases.
 - An expired Alpine repository or a missing musl security fix raises an
   alert. The builder needs both `main` and `community`. For shipped static
   runtimes the check uses `main` and the musl fixes for the recorded Alpine
-  branch. It checks the highest recorded revision of each source until its
-  explicit retirement. The summary lists migration targets. Every historical
-  release retains its ID, tag, asset, signature and provenance checks.
+  branch. It checks the highest recorded revision of each maintained source.
+  A newer patch alone does not retire the previous source.
   Routine changes appear in the daily summary. A pending build held for
   [platform review](#alpine-and-musl-security-updates) also raises a build
   failure. An unavailable vendor feed leaves recovery unconfirmed.
+- **Historical platforms** lists retired sources and verify-only majors
+  separately. It reuses musl data only when the builder or a maintained
+  package still uses that Alpine branch. An absent comparison gives no
+  assurance of safety. Shared branches still alert for active targets.
+  Historical releases keep their ID, tag, asset, signature and provenance checks.
 
 By default only the read-only check runs. In [notification settings](https://github.com/settings/notifications),
 choose **System → Actions → Email** and optionally **Only notify for failed
@@ -857,7 +867,7 @@ summary or the artifact. Delete the variable to return to artifact-only mode.
 
 Do **not** use the repository's "Latest" release or
 `/repos/{owner}/{repo}/releases/latest` for these binaries. That pointer is
-kept for project releases such as `0.4.1`.
+kept for project releases such as `0.5.0`.
 
 Download a known Node version:
 
@@ -932,7 +942,7 @@ original records before retrying. The run reports excluded targets as failures.
    enable `rebuild_after_review`. This skips only the recovery preflight.
    All checks on draft ownership, signatures and provenance still apply.
 
-Every daily check audits all published packages for the supported majors.
+Every daily check audits the published packages for both tracked and verify-only majors.
 An independent read-only job checks GitHub digests and runs the equivalent
 of `verify-all`. It never signs, repairs or executes downloads. Lookup
 errors and conflicts exclude only the affected version and architecture.

@@ -9,13 +9,16 @@ import sys
 import urllib.request
 
 import dependency_health
+from node_metadata import parse_json
 from node_policy import policy
 from node_release_inventory import (HISTORY, NODE_TAG, REPOSITORY, SERVICE_TAG,
                                     check_history, listed_releases, release_tags)
-from platform_security import platform_checks
+from platform_security import READ_ERRORS as FEED_ERRORS, fetch, platform_checks
 
 BUILD = "build-node.yml"
 INDEX = "https://nodejs.org/dist/index.json"
+SCHEDULE = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
+SUPPORT_NOTICE_DAYS = 30
 MAX_INTERVAL = timedelta(hours=36)
 REGISTRATION_REMINDER = timedelta(hours=24)
 REGISTRATION_DEADLINE = timedelta(hours=48)
@@ -57,6 +60,32 @@ def index():
     if not isinstance(data, list):
         raise ValueError("expected the Node.js distribution index")
     return data
+
+
+def support_checks(majors, today):
+    """Dates inform maintainers. Only reviewed policy changes can retire a major."""
+    try:
+        schedule = parse_json(fetch(SCHEDULE))
+    except FEED_ERRORS:
+        yield "unknown", "Could not read the Node.js support schedule. Check tracked lines manually."
+        return
+    for major in majors:
+        try:
+            value = schedule[f"v{major}"]["end"]
+            end = date.fromisoformat(value)
+            if value != end.isoformat():
+                raise ValueError("unexpected end date")
+        except FEED_ERRORS:
+            yield "unknown", f"Could not verify the Node.js {major} support end date."
+            continue
+        days = (end - today).days
+        if days > SUPPORT_NOTICE_DAYS:
+            yield "", f"Node.js {major} upstream support ends {end}."
+            continue
+        unit = "day" if days == 1 else "days"
+        when = f"ends {end} ({days} {unit} left)" if days > 0 else f"reached its end date on {end}"
+        yield "notice", (f"Node.js {major} upstream support {when}. This line is still tracked. "
+                         "Review the move to verify_only_majors and update the workflow menu in the same PR.")
 
 
 def timestamp(value):
@@ -195,8 +224,11 @@ def package_checks(repo, now):
         for tag in sorted(checked):
             yield asset_status(releases[tag], tag)
         for source, target in sorted(rules.retirements.items()):
-            yield "", (f"node-{source} is retired from platform maintenance. "
-                       f"Migration target: node-{target}. Integrity checks continue for all revisions.")
+            if rules.allows(target.partition("-r")[0]):
+                yield "historical", f"node-{source} is retired. Migration target: node-{target}."
+            else:
+                yield "historical", (f"node-{source} was replaced by node-{target}. "
+                                     "The entire line is now verify-only. Choose a maintained major.")
         for tag in sorted(releases.keys() - HISTORY.keys()):
             if (tag in checked or SERVICE_TAG.fullmatch(tag)) and releases[tag].get("immutable") is True:
                 if tags is not None and tag not in tags:
@@ -204,6 +236,8 @@ def package_checks(repo, now):
                 elif tags is not None:
                     yield from registration_checks(tag, releases[tag], now)
 
+    if rules.tracked:
+        yield from support_checks(rules.tracked, now.date())
     sources = index()
     policy_date = None
     for major in rules.tracked:
@@ -237,16 +271,21 @@ def package_checks(repo, now):
 def report(repo, now):
     lines = ["## Release health", "",
              f"[Build runs](https://github.com/{repo}/actions/workflows/{BUILD}) · "
-             f"[Releases](https://github.com/{repo}/releases) · [Node.js index]({INDEX})", ""]
+             f"[Releases](https://github.com/{repo}/releases) · [Node.js index]({INDEX}) · "
+             f"[Support schedule]({SCHEDULE})", ""]
     statuses = set()
+    historical = []
     for label, checks in (("Build history", build_checks), ("Package inventory", package_checks),
                           ("Platform security", platform_checks)):
         try:
             for code, message in checks(repo, now):
+                if code == "historical":
+                    historical.append("- " + message)
+                    continue
                 statuses.add(code)
                 if code in ALERTS or code == "unknown":
                     print("::error::" + message)
-                elif code == "reminder":
+                elif code in ("reminder", "notice"):
                     print("::warning::" + message)
                 title = "Alert" if code in ALERTS else (code.capitalize() or "Info")
                 lines.append(f"- **{title}** {message}")
@@ -256,6 +295,9 @@ def report(repo, now):
             message = f"{label} could not be checked ({type(error).__name__}). Retry before assuming recovery."
             print("::error::" + message)
             lines.append("- **Unknown** " + message)
+    if historical:
+        lines += ["", "### Historical platforms", "",
+                  "Integrity checks continue. Use a maintained release for security updates.", "", *historical]
     summary = "\n".join(lines) + "\n"
     print(summary)
     if path := os.getenv("GITHUB_STEP_SUMMARY"):

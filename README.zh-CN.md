@@ -388,7 +388,7 @@ NODE_VERSION=v24.24.0 PUBLISH_ARCHES=all bash release.sh --existing
 重跑会跳过内容相同的文件，遇到内容冲突、无关草稿、已有标签或多余附件时停止并保留现场。
 锁定后无法再追加另一种架构。旧的可变 Release 仍可按原有流程补齐元数据。
 
-Node 标签与项目自身的版本标签（例如 `0.4.1`）分开，发布时保留仓库的 Latest 指向。
+Node 标签与项目自身的版本标签（例如 `0.5.0`）分开，发布时保留仓库的 Latest 指向。
 
 不设置 `PUBLISH_GITHUB_REPO` 时，产物只留在 `$DATA_DIR/output`。
 发布失败会走现有的 webhook 通知（如果配置了 `NOTIFY_WEBHOOK`），并且不会
@@ -409,7 +409,7 @@ GitHub 规定单个 Release 资产必须小于 2 GiB，一个 Release 最多 100
 
 Linux AArch64 选 `arm64`，Linux x86-64 选 `x64`。下载同一版本、同一架构的
 压缩包及配套文件，共 **6 个文件**。请完整解压
-[构建服务 0.4.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.4.1)
+[构建服务 0.5.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.5.0)
 等可信版本的源码包，保留隐藏目录 `.github`。验签工具使用该副本中的退役记录。
 如需最新迁移提示，请使用已审阅的 `main` 源码。
 请在源码根目录执行下面的命令。需要 Python 3.11+、GnuPG 2.4 和支持
@@ -470,6 +470,11 @@ Node.js 官方源码的签名由构建阶段另行验证。
 `verify-all` 验签。`regression_version` 必须是跟踪范围内的完整稳定版本号。
 GitHub 的手动运行菜单是静态配置，需要同步修改 [build-node.yml](.github/workflows/build-node.yml)
 中的 `major` 选项。CI 会核对顺序和内容。自托管的 `NODE_MAJOR` 和定制依赖 JSON 独立生效。
+
+[发布巡检](#发布告警)按 [Node.js 官方日程](https://github.com/nodejs/Release/blob/main/schedule.json)
+检查每个跟踪主版本的支持期限。从到期前 30 个 UTC 自然日起，Actions 每次巡检都会提醒，
+直到维护者通过 PR 调整策略。日期本身不会停止构建、变更维护范围或触发事故告警。
+日程不可用或日期无效时，巡检无法确认恢复。
 
 已发包需要更新静态库时，先审核镜像和库版本。如果该 Node 源码仍是对应主版本的最新稳定版，
 可以在策略中把 `"rebuilds": {}` 改成例如 `"rebuilds": {"v24.24.0": 2}`。
@@ -647,10 +652,13 @@ python3 -B .github/scripts/sign-node.py audit --components "$out/components.json
   审核并合并登记 PR 后，下一次正常巡检会确认恢复。
 - Alpine 仓库停止支持或缺少 musl 安全修复时告警。构建环境检查 `main` 和
   `community`。已发布的静态包按清单中记录的 Alpine 分支检查 `main` 的 musl
-  修复记录。每个源码版本检查已登记的最高修订，直到明确退役。摘要会列出迁移目标。
-  所有历史版本仍保留 ID、标签、附件、签名和来源证明检查。常规更新会写入每日摘要。
+  修复记录。每个维护中的源码版本检查已登记的最高修订。新补丁发布不会自动退役旧版。
+  常规更新会写入每日摘要。
   若[平台预检](#更新-alpine-和-musl)暂停了待构建的新包，也会触发构建失败告警。
   上游数据不可用时不会关闭已有告警。
+- **Historical platforms** 单列已退役的源码和仅验签的主版本。只有构建镜像或维护中的包
+  仍使用同一 Alpine 分支时，才复用已有的 musl 数据做历史对照。没有对照数据不能证明安全。
+  共享分支仍会对维护中的目标告警。历史版本继续核对 ID、标签、附件、签名和来源证明。
 
 默认只运行只读检查。想接收邮件，请在[个人通知设置](https://github.com/settings/notifications)
 选择 **System → Actions → Email**，可勾选 **Only notify for failed workflows**。
@@ -691,7 +699,7 @@ GITHUB_REPOSITORY=zackzergzeng/node-static-build-service python3 -B .github/scri
 
 **不要**用仓库的 "Latest" Release 或
 `/repos/{owner}/{repo}/releases/latest` 来下载这些二进制。"Latest" 留给
-像 `0.4.1` 这样的项目版本。
+像 `0.5.0` 这样的项目版本。
 
 下载已知的 Node 版本：
 
@@ -752,7 +760,7 @@ GPG 签名，并确认压缩包和签名的证明都来自本次提交，然后�
    留空 `node_version`，勾选 `rebuild_after_review`。该选项只跳过恢复检查，
    草稿归属、签名和构建证明仍须通过验证。
 
-每日只读巡检会检查支持范围内所有已发布版本的两种架构，逐个下载并核对 GitHub 摘要，
+每日只读巡检会检查跟踪中和仅验签主版本下所有已发布包的两种架构，逐个下载并核对 GitHub 摘要，
 执行与 `verify-all` 相同的验收，不运行下载的程序，也不会自动补签。查询异常和校验冲突
 只会排除出错的版本与架构，其余工作继续。失败目标会列入 Actions 摘要，整次运行标为失败。
 

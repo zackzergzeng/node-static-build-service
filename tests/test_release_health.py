@@ -54,6 +54,7 @@ class HealthTests(unittest.TestCase):
         self.releases = [release()]
         self.enterContext(patch.object(health, "policy", return_value=self.rules))
         self.enterContext(patch.object(health, "index", return_value=self.sources))
+        self.schedule = self.enterContext(patch.object(health, "fetch", return_value='{"v26":{"end":"2029-04-30"}}'))
         self.enterContext(patch.object(health, "get", side_effect=self.get))
         self.platform = self.enterContext(patch.object(health, "platform_checks", return_value=[]))
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -80,6 +81,7 @@ class HealthTests(unittest.TestCase):
             self.assertEqual(health.report(REPO, now), int(failed))
         self.assertEqual(self.output.read_text(), f"health={expected}\n")
         self.assertEqual("::error::" in log.getvalue(), failed)
+        self.log = log.getvalue()
         return self.summary.read_text()
 
     def test_newest_stable_source_on_second_page_and_no_historical_backfill(self):
@@ -87,6 +89,38 @@ class HealthTests(unittest.TestCase):
         self.assertIn(TAG, summary)
         self.assertNotIn("node-v22", summary)
         self.assertNotIn("node-v26.15.0", summary)
+
+    def test_support_notice_does_not_change_the_tracked_policy_or_mask_other_alerts(self):
+        for days in (31, 30, 1, 0, -1):
+            end = NOW.date() + timedelta(days=days)
+            self.schedule.return_value = json.dumps({"v26": {"end": str(end)}})
+            summary = self.check("healthy")
+            self.assertIn(str(end), summary)
+            self.assertEqual("**Notice**" in summary, days <= 30)
+            self.assertEqual("::warning::Node.js 26 upstream support" in self.log, days <= 30)
+            self.assertEqual("reached its end date" in summary, days <= 0)
+            self.assertNotIn("Node.js 22", summary)
+            self.assertEqual(self.rules.tracked, ("26",))
+        self.releases.clear()
+        self.assertIn("verify_only_majors", self.check("alert-lag"))
+
+    def test_missing_or_invalid_schedule_never_hides_other_checks(self):
+        for raw in ('{}', 'null', '{"v26":{"end":"20260430"}}', '{"v26":{"end":"invalid"}}',
+                    '{"v26":null,"v26":{"end":"2029-04-30"}}'):
+            self.schedule.return_value = raw
+            self.assertIn("support", self.check("unknown"))
+        self.schedule.side_effect = TimeoutError("::error::untrusted")
+        self.assertNotIn("untrusted", self.check("unknown"))
+        self.releases[0]["assets"].pop()
+        self.assertIn("failed the asset check", self.check("alert-assets"))
+
+    def test_historical_findings_have_their_own_section_and_cannot_hide_alerts(self):
+        self.platform.return_value = [("historical", "Old package (verify-only)")]
+        self.assertIn("### Historical platforms", self.check("healthy"))
+        self.platform.return_value.append(("musl", "Active platform"))
+        summary = self.check("alert-musl")
+        self.assertLess(summary.index("Active platform"), summary.index("### Historical platforms"))
+        self.assertLess(summary.index("### Historical platforms"), summary.index("Old package"))
 
     def test_failures_remain_visible_until_a_new_success(self):
         self.runs += [run(3, 1, "failure"), run(4, 0.5, None),
@@ -289,6 +323,7 @@ class InventoryTests(unittest.TestCase):
         self.enterContext(patch.object(health, "build_checks", return_value=[]))
         self.enterContext(patch.object(health, "platform_checks", return_value=[]))
         self.enterContext(patch.object(health, "index", return_value=[source]))
+        self.enterContext(patch.object(health, "fetch", return_value='{"v26":{"end":"2029-04-30"}}'))
         self.enterContext(patch.object(health, "policy", return_value=Policy({
             "tracked_majors": [26], "verify_only_majors": [22, 24], "regression_version": "v26.13.1"},
             retirements={"v26.15.0": "v26.15.1"})))
@@ -303,6 +338,13 @@ class InventoryTests(unittest.TestCase):
             return log.getvalue()
 
         self.assertIn("Migration target: node-v26.15.1", check("healthy"))
+        with patch.dict(health.policy.return_value.retirements, {"v22.23.0": "v22.24.0-r2"}):
+            summary = check("healthy")
+            self.assertIn("node-v22.23.0 was replaced by node-v22.24.0-r2", summary)
+            self.assertNotIn("Migration target: node-v22", summary)
+        historical = "node-v22.24.0"
+        with patch.dict(self.public[historical], assets=self.public[historical]["assets"][:-1]):
+            self.assertIn(historical + " failed the asset check", check("alert-assets"))
         old = "node-v26.15.0"
         with patch.dict(self.public[old], assets=self.public[old]["assets"][:-1]):
             self.assertIn(old + " failed the asset check", check("alert-assets"))

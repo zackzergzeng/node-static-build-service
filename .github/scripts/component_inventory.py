@@ -125,7 +125,8 @@ def collect(repo, release, arch, archive, digest):
     replacement = rules.retirements.get(source)
     latest = latest_packages(RELEASES)
     if replacement:
-        state, target = "retired", latest[replacement]
+        # The policy already resolved the final package, including any -rN suffix.
+        state, target = "retired", replacement
     elif not rules.allows(source):
         state, target = "verify-only", None
     elif not record:

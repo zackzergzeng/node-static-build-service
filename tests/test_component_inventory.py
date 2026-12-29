@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 import component_inventory as inventory
 from node_platform import PACKAGES
+from node_policy import Policy, retirement_targets
 
 
 class ComponentTests(unittest.TestCase):
@@ -80,6 +81,21 @@ class ComponentTests(unittest.TestCase):
             self.collect("node-v22.24.0", legacy=True, extra=[("dependencies.json", {})])
         with self.assertRaisesRegex(ValueError, "incomplete component"):
             self.collect(legacy=True)
+
+    def test_verify_only_archives_preserve_evidence_and_exact_retirement_targets(self):
+        with patch.dict(inventory.RELEASES, {"node-v26.15.1-r2": {"id": 501}}):
+            replacements = retirement_targets({"v26.15.0": "v26.15.1"}, inventory.RELEASES)
+            rules = Policy({"tracked_majors": [24], "verify_only_majors": [22, 26],
+                            "regression_version": "v24.24.0", "rebuilds": {"v26.15.1": 2}},
+                           retirements=replacements)
+            with patch.object(inventory, "policy", return_value=rules):
+                retired = self.collect("node-v26.15.0", legacy=True)
+                self.assertEqual((retired["status"], retired["replacement"]), ("retired", "v26.15.1-r2"))
+                old = self.collect("node-v22.24.0", legacy=True)
+                self.assertEqual((old["status"], old["replacement"]), ("verify-only", None))
+                self.assertEqual(old["static"], {"musl": "1.2.5-r13"})
+                self.assertEqual(self.collect()["status"], "verify-only")
+                self.assertEqual(self.collect("node-v24.24.0", legacy=True)["status"], "active")
 
     def test_pending_and_superseded_do_not_replace_the_current_revision(self):
         second = self.tag + "-r2"
