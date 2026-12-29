@@ -86,24 +86,48 @@ def support_date(data, series, name):
 
 
 def platforms(repo):
-    """Keep each source active until a reviewed retirement, even after a new patch."""
+    """Use the same source policy as the component inventory, even across shared pins."""
     image, revision = dockerfile_pins(DOCKERFILE)
     branch = ".".join(image.partition("@")[0].split(".")[:2])
     groups = {branch: {revision: ["builder"]}}
+    historical = []
     if repo.casefold() == REPOSITORY:
-        retired = policy().retirements
+        rules = policy()
         for source, package in sorted(latest_packages(RELEASES).items()):
-            if source in retired:
-                continue
             tag = "node-" + package
             record = RELEASES[tag]
+            if not rules.allows(source):
+                status = "retired" if source in rules.retirements else "verify-only"
+                historical.append((tag, status, record["alpine"], record["musl"]))
+                continue
             groups.setdefault(record["alpine"], {}).setdefault(record["musl"], []).append(tag)
-    return branch, groups
+    return branch, groups, historical
+
+
+def historical_checks(records, lifecycle, checked, today):
+    """Reuse available evidence without requiring SecDB for an unsupported branch."""
+    for tag, status, series, revision in records:
+        scope = f"{tag} ({status}) used Alpine {series} musl {revision}."
+        try:
+            end = support_date(lifecycle, series, "main")
+            verb = "ended" if today >= end else "ends"
+            support = f"Alpine main support {verb} {end}."
+        except READ_ERRORS:
+            support = "Alpine main support date unavailable."
+        latest = checked.get(series)
+        if latest is None:
+            detail = "No current musl comparison."
+        elif version_key(revision) < version_key(latest):
+            detail = f"Predates the {latest} musl security fix."
+        else:
+            detail = f"Covers the musl fixes listed through {latest}."
+        yield "historical", f"{scope} {support} {detail}"
 
 
 def platform_checks(repo, now):
     """Read vendor data directly. A mirror or image refresh alone is not a security finding."""
-    builder, groups = platforms(repo)
+    builder, groups, historical = platforms(repo)
+    checked = {}
     try:
         lifecycle = json.loads(fetch(LIFECYCLE))
         if not isinstance(lifecycle, dict):
@@ -126,6 +150,7 @@ def platform_checks(repo, now):
         url = f"https://secdb.alpinelinux.org/v{series}/main.json"
         try:
             fixes = security_fixes(series, json.loads(fetch(url)))
+            checked[series] = next(reversed(fixes))
         except READ_ERRORS:
             yield "unknown", f"Could not verify musl security fixes for Alpine {series} at {url}."
             continue
@@ -137,4 +162,5 @@ def platform_checks(repo, now):
                 yield "musl", (f"{scope} predates the {missing[-1]} security fix. "
                                f"Review {' '.join(cves)} at {url} before choosing a rebuild.")
             else:
-                yield "", f"{scope} covers the fixes listed in SecDB through {next(reversed(fixes))}."
+                yield "", f"{scope} covers the fixes listed in SecDB through {checked[series]}."
+    yield from historical_checks(historical, lifecycle, checked, now.date())

@@ -7,12 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
+This build service release updates hosted planning and reporting. Existing
+Node.js downloads, signatures, platform pins and bundled dependencies are unchanged.
+
 ### Added
 
 - The daily [Linux assessment](README.md#record-a-linux-assessment)
   highlights decisions due within seven UTC days and those already expired.
   The report includes the time remaining and Actions emits one warning.
   Deadlines alone do not trigger incidents or block publication.
+- [Release health](README.md#release-health-alerts) shows Node.js support
+  dates and warns 30 days before a tracked line reaches end of life.
+  Retirement still requires a reviewed policy change.
 
 ### Changed
 
@@ -23,8 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Dependency review](README.md#reading-the-maintenance-categories) separates
   upstream findings, platform changes and historical tools. Confirmed Linux
   impact and reviewed exclusions take precedence. The summary compares
-  bundled npm, tar and pacote versions by architecture. Existing review
-  decisions, evidence and alert criteria are unchanged.
+  bundled npm, tar and pacote versions by architecture.
+
+### Fixed
+
+- Alpine and musl checks now follow the same maintenance policy as dependency
+  review. Historical packages retain integrity checks and appear separately.
+  A shared platform still raises alerts for maintained versions.
+- Component inventories keep the exact replacement package when a retired
+  source points to a later revision such as `-r2`.
 
 ## [0.4.1] - 2026-12-25
 
