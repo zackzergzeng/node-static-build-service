@@ -9,6 +9,7 @@ import re
 import tarfile
 import urllib.request
 
+from advisory_common import fix_ids
 from node_platform import dockerfile_pins
 from node_policy import policy
 from node_release_inventory import RELEASES, REPOSITORY, latest_packages
@@ -63,11 +64,8 @@ def security_fixes(series, data):
     entries = [p["pkg"]["secfixes"] for p in data["packages"] if p["pkg"]["name"] == "musl"]
     if len(entries) != 1 or not isinstance(entries[0], dict) or not entries[0]:
         raise ValueError("missing or ambiguous musl fixes in SecDB")
-    if any(not isinstance(notes, list) or not notes or not all(isinstance(note, str) and note.strip() for note in notes)
-           for notes in entries[0].values()):
-        raise ValueError("malformed musl security notes")
-    return {version: sorted({cve for note in entries[0][version] for cve in re.findall(r"CVE-[0-9]{4}-[0-9]+", note)})
-            for version in sorted(entries[0], key=version_key)}
+    fixes = entries[0]
+    return {version: fix_ids(fixes[version]) for version in sorted(fixes, key=version_key)}
 
 
 def support_date(data, series, name):
@@ -158,9 +156,10 @@ def platform_checks(repo, now):
             missing = [v for v in fixes if version_key(v) > version_key(revision)]
             scope = f"Alpine {series} musl {revision} ({', '.join(labels)})"
             if missing:
-                cves = sorted({cve for version in missing for cve in fixes[version]})
+                ids = sorted({identifier for version in missing for identifier in fixes[version]})
+                details = " ".join(ids) or "the SecDB notes"
                 yield "musl", (f"{scope} predates the {missing[-1]} security fix. "
-                               f"Review {' '.join(cves)} at {url} before choosing a rebuild.")
+                               f"Review {details} at {url} before choosing a rebuild.")
             else:
                 yield "", f"{scope} covers the fixes listed in SecDB through {checked[series]}."
     yield from historical_checks(historical, lifecycle, checked, now.date())

@@ -188,6 +188,16 @@ class ReportTests(unittest.TestCase):
         result["sources"]["npm"]["packages"].clear()
         self.assertIn("| `node-v26.1.0` | `arm64/x64` | — | — | — |", report.bundled_npm_summary(result))
 
+    def test_alpine_summary_groups_only_identical_advisory_ids(self):
+        row = dict(tag="node-v26.15.1", scope="static", package="musl", installed="1.2.6-r7", origin="musl",
+                   mapping="current-index", status="review", fixes=[{"fixed": "1.2.6-r9", "ids": ["OVE-20261229-0001"]}])
+        packages = [dict(row, arch=arch) for arch in ("arm64", "x64")]
+        combined, = report.alpine_summary(packages)
+        self.assertIn("arm64/x64", combined)
+        self.assertIn("1.2.6-r9 OVE-20261229-0001", combined)
+        packages[1]["fixes"] = [{"fixed": "1.2.6-r9", "ids": ["CVE-2026-12345"]}]
+        self.assertEqual(len(report.alpine_summary(packages)), 2)
+
 
 class AssessmentTests(unittest.TestCase):
     def setUp(self):

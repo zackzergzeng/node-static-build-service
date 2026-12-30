@@ -9,7 +9,7 @@ ARG ALPINE_VERSION=3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe24
 FROM alpine:${ALPINE_VERSION}
 ARG ALPINE_VERSION
 # Keep the entire APK revision. Both packages must exist on this Alpine branch.
-ARG MUSL_VERSION=1.2.6-r7
+ARG MUSL_VERSION=1.2.6-r9
 
 # apk mirror for this image build only; nothing is installed at run time.
 # Default is the official Alpine CDN. In mainland China you may prefer a
