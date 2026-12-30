@@ -94,6 +94,18 @@ class AdvisoryTests(unittest.TestCase):
         self.assertEqual(rows["x64", "musl"]["status"], "no-newer-fix")
         self.assertEqual(rows["arm64", "github-cli"]["repository"], "community")
 
+    def test_ove_ids_survive_secdb_review_and_are_deduplicated(self):
+        self.main["musl"]["1.2.6-r9"] = ["OVE-20261229-0001", "OVE-20261229-0001 (CVE-2026-12345)"]
+        self.main["openssl"]["0"] = ["GHSA-2345-abcd-6789 ALPINE-987 OVE-20261229-0002"]
+        rows, errors = self.review()
+        self.assertFalse(errors)
+        for arch in ("x64", "arm64"):
+            self.assertEqual(rows[arch, "musl"]["fixes"], [
+                {"fixed": "1.2.6-r9", "ids": ["CVE-2026-12345", "OVE-20261229-0001"], "in_index": False}])
+            self.assertEqual(rows[arch, "libcrypto3"]["unversioned"],
+                             ["ALPINE-987", "GHSA-2345-abcd-6789", "OVE-20261229-0002"])
+        self.assertEqual(alpine.fix_ids(["OVE-2026-0001 OVE-20261229-00012 xOVE-20261229-0001"]), [])
+
     def test_retired_and_legacy_never_inherit_todays_apks(self):
         self.packages[0]["status"] = "retired"
         self.packages[1].update(builder=None, static={"musl": "1.2.6-r7"})

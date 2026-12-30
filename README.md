@@ -17,6 +17,13 @@ CPU and kernel before deployment. The bundled npm and npx are scripts requiring
 > [Verify](#verifying-a-download) and deploy [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1).
 > Integrity checks continue for the original files.
 
+> [!WARNING]
+> The original x64 and ARM64 archives of `v22.24.0`, `v24.24.0` and `v26.15.1`
+> predate the musl fix for [OVE-20261229-0001](https://www.openwall.com/lists/musl/2026/12/30/1).
+> Updating the host or builder leaves the statically linked code unchanged.
+> [Track replacement packages](https://github.com/zackzergzeng/node-static-build-service/issues/42)
+> or [build from source](#alpine-and-musl-security-updates) with a patched musl.
+
 These are example tags. Check [all releases](https://github.com/zackzergzeng/node-static-build-service/releases)
 for newer builds and security updates. GitHub's [Latest](https://github.com/zackzergzeng/node-static-build-service/releases/latest) identifies the build service.
 For `-rN` packages, use the [download verifier](#verifying-a-download)

@@ -89,15 +89,15 @@ def review(current, requested=None):
     fixes = security_fixes(series, json.loads(fetch(url)))
     latest = next(reversed(fixes))
     print(f"Alpine {series} main · x86_64 and aarch64 · {url}")
-    print(f"Latest musl fix recorded in this branch: {latest} {' '.join(fixes[latest])}")
+    print(f"Latest musl fix recorded in this branch: {latest} {' '.join(fixes[latest]) or '(see SecDB)'}")
     if version_key(candidate) < version_key(latest):
         raise ValueError("the APK indexes lag behind SecDB, retry after the mirrors update")
     if series == branch:
         if version_key(candidate) < version_key(musl):
             raise ValueError("the APK indexes are older than the current musl pin")
-        for version, cves in fixes.items():
+        for version, ids in fixes.items():
             if version_key(version) > version_key(musl):
-                print(f"Review fixes after {musl}: {version} {' '.join(cves)}")
+                print(f"Review fixes after {musl}: {version} {' '.join(ids) or '(see SecDB)'}")
     print(f"Candidate pins\nALPINE_VERSION={image}\nMUSL_VERSION={candidate}")
     if image != alpine:
         print(f"Alpine image  {alpine} -> {image}")

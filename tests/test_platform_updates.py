@@ -63,6 +63,12 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("Review fixes after 1.2.5-r9: 1.2.5-r13 CVE-2026-12345", self.stream.getvalue())
         self.assertNotIn("CVE-2026-12344", self.stream.getvalue())
 
+    def test_ove_only_fix_is_visible_in_platform_preflight(self):
+        self.database["packages"][0]["pkg"]["secfixes"]["1.2.5-r14"] = ["OVE-20261229-0001"]
+        self.repo = {arch: index(arch, "1.2.5-r14", "1.2.5-r14") for arch in report.ARCHES}
+        self.assertTrue(report.review(self.current))
+        self.assertIn("Review fixes after 1.2.5-r13: 1.2.5-r14 OVE-20261229-0001", self.stream.getvalue())
+
     def test_tool_versions_are_context_and_only_trusted_fields_are_printed(self):
         data = [f"P:{name}\nV:{v}\nA:x86_64" for name, v in (
             ("musl", "1.2.5-r13"), ("musl-dev", "1.2.5-r13"), ("gcc", "15.2.0-r3"),
@@ -327,6 +333,35 @@ class PlatformAlertTests(unittest.TestCase):
         self.assertNotIn("untrusted", old[1])
         self.assertNotIn("CVE-2026-11111", old[1])
         self.assertIn("(builder)", self.findings("another/repository")[0][1])
+
+    def test_ove_remains_on_published_packages_until_the_old_sources_are_retired(self):
+        self.fixes["3.25"]["1.2.6-r9"] = ["OVE-20261229-0001 ::warning::untrusted"]
+        self.fixes["3.22"]["1.2.5-r14"] = ["OVE-20261229-0001"]
+        self.records["node-v22.24.0"] = self.records["node-v26.15.0"]
+        self.records["node-v24.24.0"] = self.records["node-v26.15.0"]
+        self.rules.retirements["v26.15.0"] = "v26.15.1"
+        self.pins.return_value = self.pins.return_value[0], "1.2.6-r9"
+        current, older = self.findings()
+        for code, message in (current, older):
+            self.assertEqual(code, "musl")
+            self.assertIn("Review OVE-20261229-0001 at", message)
+            self.assertNotIn("builder", message)
+            self.assertNotIn("untrusted", message)
+        self.assertIn("(node-v26.15.1)", current[1])
+        self.assertIn("(node-v22.24.0, node-v24.24.0)", older[1])
+        for major in (22, 24, 26):
+            self.records[f"node-v{major}.99.0"] = {"alpine": "3.25", "musl": "1.2.6-r9"}
+        self.assertEqual(self.findings(), [current, older])
+        for source in ("v22.24.0", "v24.24.0", "v26.15.1"):
+            self.rules.retirements[source] = source.split(".")[0] + ".99.0"
+        self.assertEqual(self.findings(), [])
+
+    def test_unrecognized_security_note_still_alerts_without_raw_text(self):
+        self.fixes["3.25"]["1.2.6-r10"] = ["upstream notice ::warning::untrusted"]
+        (code, message), = self.findings()
+        self.assertEqual(code, "musl")
+        self.assertIn("Review the SecDB notes at", message)
+        self.assertNotIn("untrusted", message)
 
     def test_missing_community_date_does_not_extend_support_or_hide_expired_main(self):
         old, builder = self.lifecycle["release_branches"]

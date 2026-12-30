@@ -217,14 +217,15 @@ def alpine_summary(packages):
         if p["status"] != "review":
             continue
         current = builders.get((p["package"], p["arch"]), "unknown") if p["scope"] == "build-tool" else ""
-        key = (p["tag"], p["scope"], p["package"], p["installed"], p["origin"], p["mapping"],
-               tuple(f["fixed"] for f in p["fixes"]), current)
+        fixes = tuple((f["fixed"], tuple(f.get("ids", ()))) for f in p["fixes"])
+        key = (p["tag"], p["scope"], p["package"], p["installed"], p["origin"], p["mapping"], fixes, current)
         matches[key].add(p["arch"])
     lines = []
     for key, arches in sorted(matches.items())[:30]:
         tag, scope, name, version, origin, mapping, fixes, current = key
+        labels = [fixed + (" " + " ".join(ids) if ids else "") for fixed, ids in fixes]
         row = (f"- {code(tag)} {code('/'.join(sorted(arches)))} {code(scope)} {code(name)} "
-               f"{code(version)} → {code(', '.join(fixes))} via {code(origin)} ({code(mapping)})")
+               f"{code(version)} → {code(', '.join(labels))} via {code(origin)} ({code(mapping)})")
         lines.append(row + (f" · fresh builder {code(current)}" if current else ""))
     return lines
 

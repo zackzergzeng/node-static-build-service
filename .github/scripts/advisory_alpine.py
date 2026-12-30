@@ -5,7 +5,7 @@ import subprocess
 import tarfile
 import zlib
 
-from advisory_common import maintained, problem
+from advisory_common import fix_ids, maintained, problem
 from node_metadata import parse_json
 from node_platform import dockerfile_pins, platform_record
 from platform_security import DOCKERFILE, READ_ERRORS, apk_records, fetch
@@ -99,13 +99,6 @@ def security_db(raw, branch, repo, arch):
     if repo == "main" and not result.get("musl"):
         raise ValueError("missing musl security data")
     return result
-
-
-def fix_ids(notes):
-    if not isinstance(notes, list) or not notes or not all(isinstance(n, str) and n.strip() for n in notes):
-        raise ValueError("invalid security record")
-    return sorted({identifier for note in notes for identifier in
-                   re.findall(r"\b(?:CVE-[0-9]{4}-[0-9]+|GHSA-[a-z0-9-]+|ALPINE-[0-9]+)\b", note)})
 
 
 def lookup(indexes, name, version):

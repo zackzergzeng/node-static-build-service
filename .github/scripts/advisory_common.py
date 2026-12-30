@@ -1,5 +1,14 @@
-"""Shared policy for the optional, read-only advisory checks."""
+"""Shared helpers for read-only advisory checks and release health."""
+import re
 import subprocess
+
+
+def fix_ids(notes):
+    """Extract only recognized IDs from Alpine SecDB. Never echo raw vendor notes."""
+    if not isinstance(notes, list) or not notes or not all(isinstance(n, str) and n.strip() for n in notes):
+        raise ValueError("invalid security record")
+    pattern = r"\b(?:CVE-[0-9]{4}-[0-9]+|OVE-[0-9]{8}-[0-9]{4}|GHSA-[a-z0-9-]+|ALPINE-[0-9]+)\b"
+    return sorted({identifier for note in notes for identifier in re.findall(pattern, note)})
 
 
 def maintained(inventory):

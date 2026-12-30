@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- New Alpine 3.25 builders pin `musl` and `musl-dev` to `1.2.6-r9` for
+  [OVE-20261229-0001](https://www.openwall.com/lists/musl/2026/12/30/1).
+  Rebuild self-hosted images without cache and replace running containers.
+  Existing static Node.js packages still contain their original musl.
+- Platform preflight, release health and the daily dependency report now
+  recognize OVE identifiers. A fix without a recognized ID still triggers
+  a warning when the installed revision is older.
+
 ## [0.5.0] - 2026-12-29
 
 This build service release updates hosted planning and reporting. Existing

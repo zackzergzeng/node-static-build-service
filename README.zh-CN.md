@@ -16,6 +16,12 @@
 > 本项目的 `v26.15.0` 两种架构均已停止平台维护，原文件仍接受完整性检查。
 > 请先[验签](#校验下载)，再迁移到 [v26.15.1](https://github.com/zackzergzeng/node-static-build-service/releases/tag/node-v26.15.1)。
 
+> [!WARNING]
+> `v22.24.0`、`v24.24.0` 和 `v26.15.1` 的原始 x64 和 ARM64 包都缺少 musl
+> 对 [OVE-20261229-0001](https://www.openwall.com/lists/musl/2026/12/30/1) 的修复。
+> 升级宿主机或构建镜像不会替换已静态链接的代码。请[关注替代包进展](https://github.com/zackzergzeng/node-static-build-service/issues/42)，
+> 或使用已修复的 musl [自行构建](#更新-alpine-和-musl)。
+
 上表是版本示例。请先看[全部发布记录](https://github.com/zackzergzeng/node-static-build-service/releases)中有没有更新或安全修订。
 GitHub 的 [Latest](https://github.com/zackzergzeng/node-static-build-service/releases/latest) 指向构建服务自身。带 `-rN` 的修订包请使用
 [构建服务 0.3.0](https://github.com/zackzergzeng/node-static-build-service/releases/tag/0.3.0)
